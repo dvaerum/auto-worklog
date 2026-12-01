@@ -57,12 +57,12 @@ let
       }
       // optionalAttrs (cfg.summary.defaultProject != null) {
         default_project = cfg.summary.defaultProject;
-      }
-      // optionalAttrs (cfg.projects.command != null) {
-        projects = {
-          command = cfg.projects.command;
-          timeout = cfg.projects.timeout;
-        };
+      };
+    }
+    // optionalAttrs (cfg.projects.command != null) {
+      projects = {
+        command = cfg.projects.command;
+        timeout = cfg.projects.timeout;
       };
     }
   );
