@@ -53,14 +53,23 @@ let
         ) cfg.summary.rules;
         comments = cfg.summary.comments;
         ignore_descriptions = cfg.summary.ignoreDescriptions;
+        use_toggl_project = cfg.summary.useTogglProject;
       }
       // optionalAttrs (cfg.summary.defaultProject != null) {
         default_project = cfg.summary.defaultProject;
+      }
+      // optionalAttrs (cfg.projects.command != null) {
+        projects = {
+          command = cfg.projects.command;
+          timeout = cfg.projects.timeout;
+        };
       };
     }
   );
 
-  hookArgs = optionalString (hookEvents != { }) " --config ${configFile}";
+  hookArgs = optionalString (
+    hookEvents != { } || cfg.projects.command != null
+  ) " --config ${configFile}";
 
   execCommand = "${cfg.package}/bin/auto-worklog ${autoAnswerArgs} ${logArgs}${hookArgs}";
 
@@ -186,7 +195,38 @@ in
       description = "Seconds a hook command may run before it is killed.";
     };
 
+    projects = {
+      command = mkOption {
+        type = types.nullOr (types.listOf types.str);
+        default = null;
+        example = lib.literalExpression ''[ "''${pkgs.bit-client}/bin/bit" "--json" "projects" ]'';
+        description = ''
+          A command (argument list, no shell) that prints a JSON list of projects, each with a
+          `code` and a `name`. auto-worklog keeps the Toggl projects in step with it, named
+          "<code> (<name>)": missing ones are created, ones no longer listed are archived
+          (never deleted) and returning ones are restored. Runs at startup and on the first
+          unlock of each day. Pair it with `summary.useTogglProject`.
+        '';
+      };
+
+      timeout = mkOption {
+        type = types.ints.positive;
+        default = 60;
+        description = "Seconds the project list command may run before it is killed.";
+      };
+    };
+
     summary = {
+      useTogglProject = mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          Use an entry's Toggl project name as its project label when no rule matches. With
+          `projects.command` the Toggl names are the other tool's own project labels, so no
+          rules are needed.
+        '';
+      };
+
       rules = mkOption {
         type = types.listOf (
           types.submodule {

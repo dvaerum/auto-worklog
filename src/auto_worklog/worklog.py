@@ -74,6 +74,8 @@ class MappingConfig:
     default_project: str | None = None
     comments: str = "descriptions"  # or "none"
     ignore_descriptions: tuple[str, ...] = DEFAULT_IGNORED_DESCRIPTIONS
+    # Entries no rule claims use their Toggl project's name as the label (see projects.py).
+    use_toggl_project: bool = False
 
     def __post_init__(self) -> None:
         if self.comments not in ("descriptions", "none"):
@@ -83,6 +85,8 @@ class MappingConfig:
         for rule in self.rules:
             if rule.matches(entry):
                 return rule.project
+        if self.use_toggl_project and entry.project:
+            return entry.project
         return self.default_project
 
 

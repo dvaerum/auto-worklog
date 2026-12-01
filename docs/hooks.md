@@ -95,6 +95,23 @@ of the last lock before today, so weekends and holidays are handled.
 at all (it would be counted until midnight and sent as a wrong total); a warning says which
 entry. The next lock after it has been stopped sends the right totals.
 
+## Keeping Toggl projects in step with another tool
+
+`projects.command` is a command that prints a JSON list of projects (`bit --json projects`
+does): `[{"code": "10", "name": "Alpha"}]`. auto-worklog makes the Toggl workspace match,
+naming each project `"<code> (<name>)"`: missing ones are created, ones no longer listed are
+**archived, never deleted** (that would cut them off from past entries) and returning ones are
+restored. It runs at startup and on the first unlock of each day, off the event thread, and a
+failing command only logs a warning. An empty list changes nothing, so a quietly failing
+source cannot archive everything.
+
+With `summary.use_toggl_project` an entry's Toggl project name is its label whenever no rule
+matches, so the summary hands `bit sync` the very names that were created: no mapping table.
+
+```json
+{"projects": {"command": ["bit", "--json", "projects"]}, "summary": {"use_toggl_project": true}}
+```
+
 ## Behaviour of hooks
 
 * Hooks never block auto-worklog: events are queued and run one after another on a worker

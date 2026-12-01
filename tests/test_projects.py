@@ -1,0 +1,141 @@
+"""Keeping the Toggl projects in step with a list another tool provides."""
+
+import json
+import sys
+
+import pytest
+
+from auto_worklog.config import ConfigError, parse_config
+from auto_worklog.projects import (
+    ProjectSource,
+    TogglProjects,
+    plan_sync,
+    project_names,
+    sync_projects,
+)
+from auto_worklog.worklog import MappingConfig, WorkEntry
+
+import pendulum
+
+LIST = [{"id": 1, "code": "10", "name": "Alpha"}, {"id": 2, "code": "20", "name": "Beta"}]
+
+
+def test_the_list_becomes_toggl_project_names():
+    assert project_names(LIST) == ["10 (Alpha)", "20 (Beta)"]
+
+
+@pytest.mark.parametrize("bad", [{}, [1], [{"code": "1"}], [{"code": "", "name": "x"}], [{"code": "1", "name": 2}]])
+def test_a_malformed_list_is_rejected(bad):
+    with pytest.raises(ValueError):
+        project_names(bad)
+
+
+def test_the_plan_creates_missing_archives_extra_and_revives_archived():
+    existing = {"10 (Alpha)": True, "30 (Old)": True, "20 (Beta)": False}  # name -> active
+    plan = plan_sync(existing, ["10 (Alpha)", "20 (Beta)", "40 (New)"])
+    assert plan.create == ["40 (New)"]
+    assert plan.archive == ["30 (Old)"]
+    assert plan.unarchive == ["20 (Beta)"]
+
+
+def test_an_empty_wanted_list_archives_nothing():
+    # a failing source that printed "[]" must not wipe the user's Toggl projects
+    plan = plan_sync({"10 (Alpha)": True}, [])
+    assert not (plan.create or plan.archive or plan.unarchive)
+
+
+def test_matching_ignores_case_and_surrounding_space():
+    plan = plan_sync({" 10 (alpha) ": True}, ["10 (Alpha)"])
+    assert not (plan.create or plan.archive or plan.unarchive)
+
+
+def test_the_source_command_is_run_and_its_json_read(tmp_path):
+    code = f"import json;print(json.dumps({LIST!r}))"
+    assert ProjectSource([sys.executable, "-c", code], timeout=10).names() == ["10 (Alpha)", "20 (Beta)"]
+
+
+def test_a_failing_or_garbled_source_raises():
+    with pytest.raises(RuntimeError, match="exit code 3"):
+        ProjectSource([sys.executable, "-c", "import sys; sys.exit(3)"], timeout=10).names()
+    with pytest.raises(RuntimeError, match="JSON"):
+        ProjectSource([sys.executable, "-c", "print('nope')"], timeout=10).names()
+
+
+class FakeToggl:
+    """Stands in for the Toggl REST API: workspace 7 with some projects."""
+
+    def __init__(self, projects):
+        self.projects = {p["id"]: dict(p) for p in projects}
+        self.calls = []
+        self.next_id = 100
+
+    def request(self, method, path, body=None):
+        self.calls.append((method, path, body))
+        if path == "/me":
+            return {"default_workspace_id": 7}
+        assert path.startswith("/workspaces/7/projects"), path
+        if method == "GET":
+            return list(self.projects.values())
+        if method == "POST":
+            self.next_id += 1
+            self.projects[self.next_id] = {"id": self.next_id, "name": body["name"], "active": True}
+            return self.projects[self.next_id]
+        if method == "PUT":
+            pid = int(path.rsplit("/", 1)[1])
+            self.projects[pid].update(body)
+            return self.projects[pid]
+        raise AssertionError(method)
+
+
+def test_sync_applies_the_plan_through_the_api():
+    api = FakeToggl([
+        {"id": 1, "name": "10 (Alpha)", "active": True},
+        {"id": 2, "name": "30 (Old)", "active": True},
+        {"id": 3, "name": "20 (Beta)", "active": False},
+    ])
+
+    result = sync_projects(TogglProjects(api.request), ["10 (Alpha)", "20 (Beta)", "40 (New)"])
+
+    assert (result.created, result.archived, result.unarchived) == (["40 (New)"], ["30 (Old)"], ["20 (Beta)"])
+    state = {p["name"]: p["active"] for p in api.projects.values()}
+    assert state == {"10 (Alpha)": True, "30 (Old)": False, "20 (Beta)": True, "40 (New)": True}
+    assert not any(method == "DELETE" for method, *_ in api.calls)  # archive, never delete
+
+
+def test_a_second_sync_changes_nothing():
+    api = FakeToggl([{"id": 1, "name": "10 (Alpha)", "active": True}])
+    sync_projects(TogglProjects(api.request), ["10 (Alpha)", "20 (Beta)"])
+    again = sync_projects(TogglProjects(api.request), ["10 (Alpha)", "20 (Beta)"])
+    assert not (again.created or again.archived or again.unarchived)
+
+
+def test_toggl_projects_are_read_including_archived_ones():
+    api = FakeToggl([])
+    TogglProjects(api.request).existing()
+    assert any("active=both" in path for _, path, _ in api.calls)
+
+
+# -- config and mapping -------------------------------------------------------------------------
+def test_config_accepts_a_projects_source_and_project_names_as_labels():
+    config = parse_config({"projects": {"command": ["bit", "--json", "projects"], "timeout": 20}, "summary": {"use_toggl_project": True}})
+    assert config.projects.command == ["bit", "--json", "projects"] and config.projects.timeout == 20
+    assert config.mapping.use_toggl_project is True
+
+
+def test_no_projects_section_means_no_project_sync():
+    assert parse_config({}).projects is None
+
+
+@pytest.mark.parametrize("data", [{"projects": {}}, {"projects": {"command": "bit"}}, {"projects": {"command": []}},
+                                   {"projects": {"command": ["x"], "oops": 1}}, {"projects": {"command": ["x"], "timeout": 0}}])
+def test_a_bad_projects_section_is_reported(data):
+    with pytest.raises(ConfigError, match="projects"):
+        parse_config(data)
+
+
+def test_the_toggl_project_name_is_the_label_when_asked_for():
+    now = pendulum.datetime(2026, 11, 25, 16, 0, tz="UTC")
+    entry = WorkEntry(start=now, stop=now, project="10 (Alpha)")
+    assert MappingConfig(use_toggl_project=True).project_for(entry) == "10 (Alpha)"
+    assert MappingConfig().project_for(entry) is None
+    assert MappingConfig(use_toggl_project=True).project_for(WorkEntry(start=now, stop=now)) is None

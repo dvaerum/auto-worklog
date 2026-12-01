@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from auto_worklog.hooks import EVENTS, HookConfig, check_placeholders
+from auto_worklog.projects import ProjectsConfig
 from auto_worklog.worklog import DEFAULT_IGNORED_DESCRIPTIONS, MappingConfig, Rule
 
 
@@ -31,6 +32,7 @@ class ConfigError(ValueError):
 class AppConfig:
     hooks: HookConfig
     mapping: MappingConfig
+    projects: ProjectsConfig | None = None
 
 
 def _only(data: dict, allowed: set[str], where: str) -> None:
@@ -69,7 +71,7 @@ def _hooks(data: Any) -> dict[str, list[list[str]]]:
 def _mapping(data: Any) -> MappingConfig:
     if not isinstance(data, dict):
         raise ConfigError("summary must be an object")
-    _only(data, {"rules", "default_project", "comments", "ignore_descriptions"}, "summary")
+    _only(data, {"rules", "default_project", "comments", "ignore_descriptions", "use_toggl_project"}, "summary")
     rules = []
     for number, raw in enumerate(data.get("rules", []), 1):
         where = f"summary.rules[{number}]"
@@ -87,6 +89,7 @@ def _mapping(data: Any) -> MappingConfig:
         return MappingConfig(
             rules=tuple(rules),
             default_project=data.get("default_project"),
+            use_toggl_project=bool(data.get("use_toggl_project", False)),
             comments=data.get("comments", "descriptions"),
             ignore_descriptions=tuple(_strings(data.get("ignore_descriptions", list(DEFAULT_IGNORED_DESCRIPTIONS)), "summary.ignore_descriptions")),
         )
@@ -94,16 +97,30 @@ def _mapping(data: Any) -> MappingConfig:
         raise ConfigError(f"summary: {err}") from err
 
 
+def _projects(data: Any) -> ProjectsConfig:
+    if not isinstance(data, dict):
+        raise ConfigError("projects must be an object")
+    _only(data, {"command", "timeout"}, "projects")
+    command = data.get("command")
+    if not isinstance(command, list) or not command or not all(isinstance(a, str) for a in command):
+        raise ConfigError("projects.command must be a non-empty list of strings (an argument list, not a shell string)")
+    timeout = data.get("timeout", 60)
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
+        raise ConfigError(f"projects.timeout must be a positive number of seconds, got {timeout!r}")
+    return ProjectsConfig(command=command, timeout=float(timeout))
+
+
 def parse_config(data: Any) -> AppConfig:
     if not isinstance(data, dict):
         raise ConfigError("the config must be a JSON object")
-    _only(data, {"hooks", "hook_timeout", "summary"}, "config")
+    _only(data, {"hooks", "hook_timeout", "summary", "projects"}, "config")
     timeout = data.get("hook_timeout", 60)
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
         raise ConfigError(f"hook_timeout must be a positive number of seconds, got {timeout!r}")
     return AppConfig(
         hooks=HookConfig(commands=_hooks(data.get("hooks", {})), timeout=float(timeout)),
         mapping=_mapping(data.get("summary", {})),
+        projects=_projects(data["projects"]) if "projects" in data else None,
     )
 
 
