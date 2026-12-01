@@ -40,31 +40,33 @@ let
   hookEvents = filterAttrs (_: commands: commands != [ ]) cfg.hooks;
 
   configFile = pkgs.writeText "auto-worklog-config.json" (
-    builtins.toJSON {
-      hooks = hookEvents;
-      hook_timeout = cfg.hookTimeout;
-      summary = {
-        rules = map (
-          rule:
-          filterAttrs (_: value: value != null) {
-            inherit (rule) project description tag;
-            toggl_project = rule.togglProject;
-          }
-        ) cfg.summary.rules;
-        comments = cfg.summary.comments;
-        ignore_descriptions = cfg.summary.ignoreDescriptions;
-        use_toggl_project = cfg.summary.useTogglProject;
+    builtins.toJSON (
+      {
+        hooks = hookEvents;
+        hook_timeout = cfg.hookTimeout;
+        summary = {
+          rules = map (
+            rule:
+            filterAttrs (_: value: value != null) {
+              inherit (rule) project description tag;
+              toggl_project = rule.togglProject;
+            }
+          ) cfg.summary.rules;
+          comments = cfg.summary.comments;
+          ignore_descriptions = cfg.summary.ignoreDescriptions;
+          use_toggl_project = cfg.summary.useTogglProject;
+        }
+        // optionalAttrs (cfg.summary.defaultProject != null) {
+          default_project = cfg.summary.defaultProject;
+        };
       }
-      // optionalAttrs (cfg.summary.defaultProject != null) {
-        default_project = cfg.summary.defaultProject;
-      };
-    }
-    // optionalAttrs (cfg.projects.command != null) {
-      projects = {
-        command = cfg.projects.command;
-        timeout = cfg.projects.timeout;
-      };
-    }
+      // optionalAttrs (cfg.projects.command != null) {
+        projects = {
+          command = cfg.projects.command;
+          timeout = cfg.projects.timeout;
+        };
+      }
+    )
   );
 
   hookArgs = optionalString (
