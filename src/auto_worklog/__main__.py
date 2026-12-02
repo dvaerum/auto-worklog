@@ -12,7 +12,7 @@ import pendulum
 from auto_worklog import __version__
 from auto_worklog.config import AppConfig, ConfigError, load_config
 from auto_worklog.integrations import TrackerAdapter, build_integrations, parse_day
-from auto_worklog.projects import run_project_sync
+from auto_worklog.projects import ProjectSyncScheduler, run_project_sync
 from auto_worklog.logging_config import setup_logging, LOG_LEVELS
 from auto_worklog.worklog import MappingConfig, summarize_day
 from auto_worklog.lock_screen_notifier import LockScreenNotifier
@@ -272,22 +272,12 @@ def main():
         logger.info("Hooks enabled for: %s", ", ".join(sorted(e for e, c in config.hooks.commands.items() if c)))
 
     if config is not None and config.projects is not None:
-        def sync_projects_in_background():
-            # A network call plus an external command: off the event thread, so locking and
-            # unlocking never wait for it; failures are logged inside.
-            threading.Thread(
-                target=run_project_sync, args=(config.projects, token), name="auto-worklog-projects", daemon=True
-            ).start()
-
-        def first_unlock_syncs_projects():
-            # Registered after the tracker's own subscription, so today's unlock is already counted.
-            if TrackerAdapter(Tracker).unlocks_today() == 1:
-                sync_projects_in_background()
-
-        lock_screen_notifier.subscribe_to_unlock_notification(
-            lambda: run_trigger("projects", first_unlock_syncs_projects)
-        )
-        sync_projects_in_background()
+        # Poked at startup and on every lock and unlock; the scheduler decides whether a sync is
+        # due, so a failed one (the site down) is retried and a good one repeated.
+        project_sync = ProjectSyncScheduler(lambda: run_project_sync(config.projects, token))
+        lock_screen_notifier.subscribe_to_lock_notification(lambda: run_trigger("projects", project_sync.poke))
+        lock_screen_notifier.subscribe_to_unlock_notification(lambda: run_trigger("projects", project_sync.poke))
+        project_sync.poke()
         logger.info("Toggl projects follow: %s", config.projects.command[0])
 
     safe_first_unlock_today()

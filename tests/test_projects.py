@@ -139,3 +139,85 @@ def test_the_toggl_project_name_is_the_label_when_asked_for():
     assert MappingConfig(use_toggl_project=True).project_for(entry) == "10 (Alpha)"
     assert MappingConfig().project_for(entry) is None
     assert MappingConfig(use_toggl_project=True).project_for(WorkEntry(start=now, stop=now)) is None
+
+
+# -- when the sync runs ---------------------------------------------------------------------------
+from auto_worklog.projects import ProjectSyncScheduler, SyncResult
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+
+def scheduler(outcomes, clock, **kwargs):
+    """A scheduler whose runs happen inline and answer from `outcomes` (None = failed)."""
+    calls = []
+
+    def run():
+        calls.append(clock.now)
+        return outcomes.pop(0)
+
+    return ProjectSyncScheduler(run, now=lambda: clock.now, spawn=lambda job: job(), **kwargs), calls
+
+
+def test_the_first_poke_syncs_and_pokes_soon_after_a_success_do_nothing():
+    clock = Clock()
+    sched, calls = scheduler([SyncResult()], clock, interval=6 * 3600, retry=300)
+    sched.poke()
+    clock.now += 3600
+    sched.poke()
+    assert calls == [1000.0]
+
+
+def test_a_success_is_repeated_after_the_interval():
+    clock = Clock()
+    sched, calls = scheduler([SyncResult(), SyncResult()], clock, interval=6 * 3600, retry=300)
+    sched.poke()
+    clock.now += 6 * 3600
+    sched.poke()
+    assert len(calls) == 2
+
+
+def test_a_failure_is_retried_after_the_retry_time_but_not_before():
+    clock = Clock()
+    sched, calls = scheduler([None, None, SyncResult()], clock, interval=6 * 3600, retry=300)
+    sched.poke()
+    clock.now += 299
+    sched.poke()  # too soon: a failing source (the site down, a refused sign-in) must not be hammered
+    assert len(calls) == 1
+    clock.now += 1
+    sched.poke()
+    clock.now += 300
+    sched.poke()
+    assert len(calls) == 3
+    clock.now += 3600
+    sched.poke()  # the third succeeded: now the long interval applies
+    assert len(calls) == 3
+
+
+def test_a_sync_that_is_still_running_is_not_started_again():
+    clock = Clock()
+    jobs = []
+    calls = []
+    sched = ProjectSyncScheduler(lambda: calls.append(1) or SyncResult(), now=lambda: clock.now, spawn=jobs.append, interval=10, retry=1)
+    sched.poke()
+    clock.now += 1000
+    sched.poke()
+    assert len(jobs) == 1  # the first has not finished
+    jobs[0]()
+    clock.now += 1000
+    sched.poke()
+    assert len(jobs) == 2
+
+
+def test_a_run_that_raises_is_treated_as_a_failure_and_the_scheduler_survives():
+    clock = Clock()
+
+    def boom():
+        raise RuntimeError("bit exploded")
+
+    sched = ProjectSyncScheduler(boom, now=lambda: clock.now, spawn=lambda job: job(), interval=6 * 3600, retry=300)
+    sched.poke()  # must not raise
+    clock.now += 300
+    sched.poke()

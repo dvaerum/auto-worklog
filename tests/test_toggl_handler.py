@@ -137,6 +137,31 @@ def test_work_entries_are_plain_values_with_project_name_tags_and_description(mo
     assert seen["stop"] == pendulum.datetime(2026, 11, 26, tz=start.timezone)
 
 
+class _NoProject:
+    """An entry without a project, as toggl-cli really has it: reading `.project` raises
+    AttributeError ("has not set mapping field") instead of giving None."""
+
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+    @property
+    def project(self):
+        raise AttributeError("Instance Working (#1) has not set mapping field 'project'/'project_id'")
+
+
+def test_an_entry_without_a_project_is_read_as_having_none(monkeypatch):
+    import pendulum
+    from auto_worklog.worklog import WorkEntry
+
+    start = pendulum.datetime(2026, 11, 25, 8, 0, tz="Europe/Copenhagen")
+    fake = _NoProject(start=start, stop=start.add(hours=1), description="Working", tags=None)
+    monkeypatch.setattr(api.TimeEntry.objects, "filter", lambda **_: [fake])
+
+    entries = TogglHandler(token="t").get_work_entries(pendulum.date(2026, 11, 25))
+
+    assert entries == [WorkEntry(start=start, stop=start.add(hours=1), description="Working", project=None, tags=())]
+
+
 def test_work_entries_in_offline_mode_are_none_not_an_empty_day():
     import pendulum
 

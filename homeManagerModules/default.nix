@@ -206,8 +206,9 @@ in
           A command (argument list, no shell) that prints a JSON list of projects, each with a
           `code` and a `name`. auto-worklog keeps the Toggl projects in step with it, named
           "<code> (<name>)": missing ones are created, ones no longer listed are archived
-          (never deleted) and returning ones are restored. Runs at startup and on the first
-          unlock of each day. Pair it with `summary.useTogglProject`.
+          (never deleted) and returning ones are restored. Runs at startup and is checked on every
+          lock and unlock: repeated 6 hours after a success, retried 5 minutes after a failure.
+          Pair it with `summary.useTogglProject`.
         '';
       };
 

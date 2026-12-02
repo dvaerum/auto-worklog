@@ -101,8 +101,9 @@ entry. The next lock after it has been stopped sends the right totals.
 does): `[{"code": "10", "name": "Alpha"}]`. auto-worklog makes the Toggl workspace match,
 naming each project `"<code> (<name>)"`: missing ones are created, ones no longer listed are
 **archived, never deleted** (that would cut them off from past entries) and returning ones are
-restored. It runs at startup and on the first unlock of each day, off the event thread, and a
-failing command only logs a warning. An empty list changes nothing, so a quietly failing
+restored. It runs at startup and is checked on every lock and unlock: a sync that worked is
+repeated after 6 hours, one that failed (the site down, a refused sign-in) is retried after 5
+minutes. It runs off the event thread, and a failing command only logs a warning. An empty list changes nothing, so a quietly failing
 source cannot archive everything.
 
 With `summary.use_toggl_project` an entry's Toggl project name is its label whenever no rule

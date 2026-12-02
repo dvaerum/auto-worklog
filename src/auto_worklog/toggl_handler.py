@@ -139,12 +139,15 @@ class _TogglHandler:
         day_start = pendulum.datetime(day.year, day.month, day.day, tz=pendulum.now().timezone)
         # start a day early: an entry that began the evening before may run into this day
         found = api.TimeEntry.objects.filter(start=day_start.subtract(days=1), stop=day_start.add(days=1))
+        # An entry without a project RAISES AttributeError when `.project` is read (toggl-cli's
+        # mapping field has no default), so a plain `if entry.project` would crash on every
+        # "Working" entry auto-worklog creates itself.
         return [
             WorkEntry(
                 start=entry.start,
                 stop=entry.stop,
                 description=entry.description or "",
-                project=entry.project.name if entry.project else None,
+                project=getattr(getattr(entry, "project", None), "name", None),
                 tags=tuple(sorted(entry.tags or ())),
             )
             for entry in found

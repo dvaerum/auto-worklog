@@ -13,6 +13,8 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
+import threading
+import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
@@ -171,3 +173,57 @@ def run_project_sync(config: ProjectsConfig, token: Optional[str]) -> Optional[S
         len(result.created), len(result.archived), len(result.unarchived),
     )
     return result
+
+
+class ProjectSyncScheduler:
+    """Decides when the sync runs. ``poke()`` is cheap and safe to call as often as you like (at
+    startup and on every screen lock and unlock): it starts a sync, on a background thread, only
+    when none is running, the last success is older than ``interval``, and the last attempt is
+    older than ``retry``. A sync that fails (the site down, a refused sign-in) is therefore tried
+    again soon but never hammered, and one that worked is repeated a few times a day.
+
+    A "first unlock of the day" rule was tried first and missed: the service had already counted
+    an earlier unlock, so the only sync was the failed one at startup and nothing ever retried.
+    """
+
+    def __init__(
+        self,
+        run: Callable[[], Optional[SyncResult]],
+        *,
+        now: Callable[[], float] = time.monotonic,
+        spawn: Optional[Callable[[Callable[[], None]], None]] = None,
+        interval: float = 6 * 3600,
+        retry: float = 300,
+    ) -> None:
+        self._run, self._now = run, now
+        self._spawn = spawn or (lambda job: threading.Thread(target=job, name="auto-worklog-projects", daemon=True).start())
+        self._interval, self._retry = interval, retry
+        self._lock = threading.Lock()
+        self._running = False
+        self._last_success: Optional[float] = None
+        self._last_attempt: Optional[float] = None
+
+    def poke(self) -> None:
+        with self._lock:
+            now = self._now()
+            if self._running:
+                return
+            if self._last_success is not None and now - self._last_success < self._interval:
+                return
+            if self._last_attempt is not None and now - self._last_attempt < self._retry:
+                return
+            self._running = True
+            self._last_attempt = now
+        self._spawn(self._job)
+
+    def _job(self) -> None:
+        succeeded = False
+        try:
+            succeeded = self._run() is not None
+        except Exception as err:  # noqa: BLE001 - a sync that blows up is a failed sync; the thread must not die with it
+            logger.warning("project sync failed unexpectedly: %s", err)
+        finally:
+            with self._lock:
+                self._running = False
+                if succeeded:
+                    self._last_success = self._now()
