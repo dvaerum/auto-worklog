@@ -9,6 +9,7 @@ must notice, on waking, that the time has long passed.
 from __future__ import annotations
 
 import logging
+import random
 import re
 import threading
 from typing import Callable, Optional
@@ -38,6 +39,8 @@ class DailyTimer:
         wait: Optional[Callable[[float], bool]] = None,
         poll: float = 30.0,
         grace: float = 1800.0,
+        jitter: float = 0.0,
+        draw: Callable[[], float] = random.random,
     ) -> None:
         self._hour, self._minute = parse_time_of_day(at)
         self._fire, self._now = fire, now
@@ -45,10 +48,22 @@ class DailyTimer:
         # `wait(seconds)` returns True when the timer was asked to stop.
         self._wait = wait or self._stop.wait
         self._poll, self._grace = poll, grace
+        # Each day runs at the set time plus a random delay of up to `jitter` seconds, drawn once
+        # per day, so computers sharing a schedule do not all call the same servers at once.
+        self._jitter, self._draw = jitter, draw
+        self._delays: dict = {}
+
+    def _at(self, day: pendulum.DateTime) -> pendulum.DateTime:
+        key = day.date()
+        if key not in self._delays:
+            self._delays = {k: v for k, v in self._delays.items() if k >= key}  # only today onwards is ever asked
+            self._delays[key] = self._draw() * self._jitter
+        base = day.set(hour=self._hour, minute=self._minute, second=0, microsecond=0)
+        return base.add(seconds=self._delays[key])
 
     def next_due(self, now: pendulum.DateTime) -> pendulum.DateTime:
-        today = now.set(hour=self._hour, minute=self._minute, second=0, microsecond=0)
-        return today if now < today else today.add(days=1).set(hour=self._hour, minute=self._minute)
+        today = self._at(now)
+        return today if now < today else self._at(now.add(days=1))
 
     def run_once(self) -> Optional[bool]:
         """Wait for the next time and fire. True: fired. False: skipped (slept through it). None: stopped."""

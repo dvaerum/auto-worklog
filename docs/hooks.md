@@ -106,10 +106,10 @@ stays as it is, and this is added:
 
 | When | What is also sent |
 |---|---|
-| every day at the given time | one `day_summary` with every day from Monday of last week up to today |
+| every day at the given time, plus a random delay of up to 30 minutes (drawn once per day, so several computers do not all call Toggl and BIT at the same moment) | one `day_summary` with every day from Monday of last week up to today |
 | every unlock | the same |
 
-A computer that is asleep or off at the given time skips that run (it does not catch up later
+A computer that is asleep or off at the moment of that run skips it (it does not catch up later
 in the day; the next unlock sends the same summary anyway). The consumer must be idempotent
 and should be told to leave weeks that were closed in the meantime alone: for `bit sync` that
 is `--ignore-closed-weeks`. Each run asks Toggl for every one of those days, so it is a few
