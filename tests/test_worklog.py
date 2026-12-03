@@ -167,3 +167,11 @@ def test_an_empty_day_has_no_entries_and_stays_a_valid_document():
 def test_a_rule_needs_a_condition_and_a_valid_pattern(kwargs):
     with pytest.raises(ValueError):
         Rule(project="1", **kwargs)
+
+
+def test_a_sunday_is_not_complete_until_the_monday_after_it_begins():
+    sunday = pendulum.date(2026, 11, 22)
+    late_sunday = pendulum.datetime(2026, 11, 22, 23, 59, tz=TZ)
+    early_monday = pendulum.datetime(2026, 11, 23, 0, 0, tz=TZ)
+    assert summarize_day(sunday, [], MappingConfig(), late_sunday).complete is False
+    assert summarize_day(sunday, [], MappingConfig(), early_monday).complete is True
