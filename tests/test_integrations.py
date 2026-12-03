@@ -39,7 +39,7 @@ class FakeTracker:
         return self.last_lock_day
 
 
-def make(tmp_path, events=("screen_locked", "screen_unlocked", "day_summary"), tracker=None, entries=None):
+def make(tmp_path, events=("screen_locked", "screen_unlocked", "day_summary"), tracker=None, entries=None, week_summary=False):
     out = tmp_path / "out"
     runner = HookRunner(HookConfig(commands={e: [writer(out)] for e in events}), host="h", start_thread=False)
     asked = []
@@ -50,7 +50,7 @@ def make(tmp_path, events=("screen_locked", "screen_unlocked", "day_summary"), t
             return entries(day)
         return entries if entries is not None else [WorkEntry(pendulum.datetime(day.year, day.month, day.day, 8, tz=TZ), pendulum.datetime(day.year, day.month, day.day, 12, tz=TZ), "work", "Alpha")]
 
-    integrations = Integrations(runner, MAPPING, entries_for, tracker or FakeTracker(), now=lambda: NOW)
+    integrations = Integrations(runner, MAPPING, entries_for, tracker or FakeTracker(), now=lambda: NOW, week_summary=week_summary)
     return integrations, runner, out, asked
 
 
@@ -193,3 +193,49 @@ def test_build_integrations_uses_the_config_and_the_toggl_factory(tmp_path):
     integrations = build_integrations(config, tracker=FakeTracker(last_lock_day=TODAY), toggl_factory=FakeToggl, now=lambda: NOW)
     assert integrations.summary_payload([TODAY])["days"][0]["entries"] == [{"project": "10", "minutes": 60, "comment": "x"}]
     integrations.close(1)
+
+
+# -- week summary mode: last week and this week, once a day and on every unlock ------------------
+MONDAY_LAST_WEEK = "2026-11-16"  # NOW is Wednesday 2026-11-25
+
+
+def test_the_weeks_run_from_monday_of_last_week_to_today(tmp_path):
+    integrations, *_ = make(tmp_path, week_summary=True)
+    days = integrations.week_days()
+    assert days[0].isoformat() == MONDAY_LAST_WEEK and days[-1] == TODAY
+    assert len(days) == 10  # 7 days of last week + Monday to Wednesday
+
+
+def test_a_week_summary_is_one_document_with_every_day(tmp_path):
+    integrations, runner, out, _ = make(tmp_path, week_summary=True)
+    integrations.on_week_summary_due()
+    runner.run_pending()
+    [only] = runs(out)
+    assert only["event"] == "day_summary"
+    assert [d["date"] for d in only["days"]][0] == MONDAY_LAST_WEEK and len(only["days"]) == 10
+    assert only["days"][-1]["complete"] is False and only["days"][0]["complete"] is True
+
+
+def test_every_unlock_sends_the_weeks_when_week_summary_is_on(tmp_path):
+    integrations, runner, out, _ = make(tmp_path, week_summary=True, tracker=FakeTracker(unlocks_today=3))
+    integrations.on_screen_unlocked()
+    runner.run_pending()
+    events = [(r["event"], len(r.get("days", []))) for r in runs(out)]
+    assert events == [("screen_unlocked", 0), ("day_summary", 10)]
+
+
+def test_a_lock_sends_only_today_and_the_day_before_when_week_summary_is_on(tmp_path):
+    # the calendar day before, not the last working day: the weeks run covers the rest
+    integrations, runner, out, _ = make(tmp_path, week_summary=True, tracker=FakeTracker(last_lock_day=pendulum.date(2026, 11, 20)))
+    integrations.on_screen_locked()
+    runner.run_pending()
+    sent = runs(out)
+    assert [r["event"] for r in sent] == ["screen_locked", "day_summary", "day_summary"]
+    assert sorted(r["days"][0]["date"] for r in sent[1:]) == ["2026-11-24", "2026-11-25"]
+
+
+def test_without_week_summary_the_old_rules_still_apply(tmp_path):
+    integrations, runner, out, _ = make(tmp_path, tracker=FakeTracker(unlocks_today=3))
+    integrations.on_screen_unlocked()
+    runner.run_pending()
+    assert [r["event"] for r in runs(out)] == ["screen_unlocked"]  # not the first unlock: nothing more

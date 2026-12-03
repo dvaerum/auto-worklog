@@ -91,3 +91,17 @@ def test_load_reports_a_missing_or_broken_file(tmp_path):
     broken.write_text("{not json")
     with pytest.raises(ConfigError, match="not valid JSON"):
         load_config(broken)
+
+
+def test_week_summary_takes_a_time_of_day():
+    config = parse_config({"week_summary": {"at": "05:00"}})
+    assert config.week_summary is not None and (config.week_summary.at.hour, config.week_summary.at.minute) == (5, 0)
+    assert parse_config({}).week_summary is None
+
+
+@pytest.mark.parametrize("data", [{"week_summary": []}, {"week_summary": {}}, {"week_summary": {"at": "5"}},
+                                   {"week_summary": {"at": "25:00"}}, {"week_summary": {"at": 5}},
+                                   {"week_summary": {"at": "05:00", "oops": 1}}])
+def test_a_bad_week_summary_is_reported(data):
+    with pytest.raises(ConfigError, match="week_summary"):
+        parse_config(data)

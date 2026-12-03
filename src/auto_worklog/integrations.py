@@ -8,6 +8,11 @@ The decisions live here, the mechanics in :mod:`hooks` and the arithmetic in
   working day (the day of the last lock before today, so weekends are covered);
 * every other unlock only emits ``screen_unlocked``.
 
+With ``week_summary`` configured it is this instead: a lock sends today and the calendar day
+before, every unlock and a daily run at a set time send last week and this week in one document
+(Monday of last week up to today), so a correction made anywhere in those weeks reaches the
+consumer without anyone asking.
+
 A summary is cheap to repeat because whatever consumes it is expected to be idempotent
 (``bit sync`` is), so it is sent after each lock instead of trying to guess when the day
 really ended; requests for the same day that are still queued collapse into one.
@@ -42,7 +47,9 @@ class Integrations:
         entries_for: Callable[[date], Optional[Sequence[WorkEntry]]],
         tracker: TrackerView,
         now: Callable[[], pendulum.DateTime] = pendulum.now,
+        week_summary: bool = False,
     ) -> None:
+        self._week_summary = week_summary
         self._runner = runner
         self._mapping = mapping
         self._entries_for = entries_for
@@ -53,6 +60,10 @@ class Integrations:
     def on_screen_locked(self) -> None:
         at = self._now()
         self._runner.emit("screen_locked", {"state": "locked", "at": at.isoformat()})
+        if self._week_summary:
+            self._request_summary(at.date())
+            self._request_summary(at.date() - pendulum.duration(days=1))
+            return
         # The last working day is re-sent too: if its timer was fixed after the first unlock,
         # this is what carries the corrected total to the consumer (which is idempotent).
         last = self._tracker.last_lock_before_today() if self._runner.wants("day_summary") else None
@@ -63,11 +74,24 @@ class Integrations:
     def on_screen_unlocked(self) -> None:
         at = self._now()
         self._runner.emit("screen_unlocked", {"state": "unlocked", "at": at.isoformat()})
+        if self._week_summary:
+            self.on_week_summary_due()
+            return
         if self._tracker.unlocks_today() != 1:
             return
         last = self._tracker.last_lock_before_today()
         if last is not None:
             self._request_summary(last)
+
+    def on_week_summary_due(self) -> None:
+        """Last week and this week, as one summary (the daily run and every unlock)."""
+        self._runner.emit("day_summary", lambda: self.summary_payload(self.week_days()), key="day_summary:week")
+
+    def week_days(self) -> list[date]:
+        """Monday of last week up to today."""
+        today = self._now().date()
+        first = today - pendulum.duration(days=today.weekday() + 7)
+        return [first + pendulum.duration(days=n) for n in range((today - first).days + 1)]
 
     # -- summaries --------------------------------------------------------------------------
     def _request_summary(self, day: date) -> None:
@@ -149,4 +173,5 @@ def build_integrations(
         lambda day: toggl_factory().get_work_entries(day),
         tracker,
         now,
+        week_summary=config.week_summary is not None,
     )

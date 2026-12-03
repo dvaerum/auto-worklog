@@ -16,11 +16,13 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import time
 from pathlib import Path
 from typing import Any
 
 from auto_worklog.hooks import EVENTS, HookConfig, check_placeholders
 from auto_worklog.projects import ProjectsConfig
+from auto_worklog.schedule import parse_time_of_day
 from auto_worklog.worklog import DEFAULT_IGNORED_DESCRIPTIONS, MappingConfig, Rule
 
 
@@ -29,10 +31,16 @@ class ConfigError(ValueError):
 
 
 @dataclass(frozen=True)
+class WeekSummaryConfig:
+    at: time  # the time of day of the daily run
+
+
+@dataclass(frozen=True)
 class AppConfig:
     hooks: HookConfig
     mapping: MappingConfig
     projects: ProjectsConfig | None = None
+    week_summary: WeekSummaryConfig | None = None
 
 
 def _only(data: dict, allowed: set[str], where: str) -> None:
@@ -110,10 +118,21 @@ def _projects(data: Any) -> ProjectsConfig:
     return ProjectsConfig(command=command, timeout=float(timeout))
 
 
+def _week_summary(data: Any) -> WeekSummaryConfig:
+    if not isinstance(data, dict):
+        raise ConfigError("week_summary must be an object")
+    _only(data, {"at"}, "week_summary")
+    try:
+        hour, minute = parse_time_of_day(data.get("at"))
+    except ValueError as err:
+        raise ConfigError(f"week_summary.at: {err}") from err
+    return WeekSummaryConfig(at=time(hour, minute))
+
+
 def parse_config(data: Any) -> AppConfig:
     if not isinstance(data, dict):
         raise ConfigError("the config must be a JSON object")
-    _only(data, {"hooks", "hook_timeout", "summary", "projects"}, "config")
+    _only(data, {"hooks", "hook_timeout", "summary", "projects", "week_summary"}, "config")
     timeout = data.get("hook_timeout", 60)
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
         raise ConfigError(f"hook_timeout must be a positive number of seconds, got {timeout!r}")
@@ -121,6 +140,7 @@ def parse_config(data: Any) -> AppConfig:
         hooks=HookConfig(commands=_hooks(data.get("hooks", {})), timeout=float(timeout)),
         mapping=_mapping(data.get("summary", {})),
         projects=_projects(data["projects"]) if "projects" in data else None,
+        week_summary=_week_summary(data["week_summary"]) if "week_summary" in data else None,
     )
 
 

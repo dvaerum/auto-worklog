@@ -60,6 +60,9 @@ let
           default_project = cfg.summary.defaultProject;
         };
       }
+      // optionalAttrs (cfg.weekSummary.at != null) {
+        week_summary.at = cfg.weekSummary.at;
+      }
       // optionalAttrs (cfg.projects.command != null) {
         projects = {
           command = cfg.projects.command;
@@ -195,6 +198,19 @@ in
       type = types.ints.positive;
       default = 60;
       description = "Seconds a hook command may run before it is killed.";
+    };
+
+    weekSummary.at = mkOption {
+      type = types.nullOr (types.strMatching "([01][0-9]|2[0-3]):[0-5][0-9]");
+      default = null;
+      example = "05:00";
+      description = ''
+        Send last week and this week (Monday of last week up to today) as one `day_summary`,
+        every day at this time (HH:MM) and on every unlock. A lock then sends only today and
+        the day before. A computer that was asleep at that time skips the run (the next unlock
+        sends the same summary). Null keeps the older rule: today and the last working day
+        after every lock.
+      '';
     };
 
     projects = {

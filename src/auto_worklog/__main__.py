@@ -13,6 +13,7 @@ from auto_worklog import __version__
 from auto_worklog.config import AppConfig, ConfigError, load_config
 from auto_worklog.integrations import TrackerAdapter, build_integrations, parse_day
 from auto_worklog.projects import ProjectSyncScheduler, run_project_sync
+from auto_worklog.schedule import DailyTimer
 from auto_worklog.logging_config import setup_logging, LOG_LEVELS
 from auto_worklog.worklog import MappingConfig, summarize_day
 from auto_worklog.lock_screen_notifier import LockScreenNotifier
@@ -270,6 +271,10 @@ def main():
             lambda: run_trigger("hooks", integrations.on_screen_unlocked)
         )
         logger.info("Hooks enabled for: %s", ", ".join(sorted(e for e, c in config.hooks.commands.items() if c)))
+        if config.week_summary is not None:
+            at = config.week_summary.at.strftime("%H:%M")
+            DailyTimer(at, lambda: run_trigger("hooks", integrations.on_week_summary_due)).start()
+            logger.info("Last week and this week are sent every day at %s and on every unlock", at)
 
     if config is not None and config.projects is not None:
         # Poked at startup and on every lock and unlock; the scheduler decides whether a sync is

@@ -60,7 +60,7 @@ A command can take it in whichever way suits it:
 |---|---|---|
 | `screen_locked` | `state`, `at` | on every lock |
 | `screen_unlocked` | `state`, `at` | on every unlock |
-| `day_summary` | `days` (below) | after every lock, for today **and** the last working day; and on the first unlock of the day for the last working day |
+| `day_summary` | `days` (below) | after every lock, for today **and** the last working day; and on the first unlock of the day for the last working day (with `week_summary`, see below, it is different) |
 
 ### `day_summary`
 
@@ -94,6 +94,27 @@ of the last lock before today, so weekends and holidays are handled.
 **Forgotten timers.** If a timer that started before today is still running, no summary is sent
 at all (it would be counted until midnight and sent as a wrong total); a warning says which
 entry. The next lock after it has been stopped sends the right totals.
+
+## Sending the whole two weeks (`week_summary`)
+
+```json
+{"week_summary": {"at": "05:00"}}
+```
+
+(`services.auto-worklog.weekSummary.at = "05:00";` in the Home Manager module.) With this set,
+the rules above change to:
+
+| When | What is sent |
+|---|---|
+| every day at the given time | one `day_summary` with every day from Monday of last week up to today |
+| every unlock | the same |
+| every lock | today and the calendar day before, one summary each |
+
+A computer that is asleep or off at the given time skips that run (it does not catch up later
+in the day; the next unlock sends the same summary anyway). The consumer must be idempotent
+and should be told to leave weeks that were closed in the meantime alone: for `bit sync` that
+is `--ignore-closed-weeks`. Each run asks Toggl for every one of those days, so it is a few
+seconds of work, off the event thread.
 
 ## Keeping Toggl projects in step with another tool
 
