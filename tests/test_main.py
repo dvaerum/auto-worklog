@@ -34,3 +34,32 @@ def test_successful_trigger_logs_nothing_above_debug(caplog):
     with caplog.at_level(logging.INFO):
         run_trigger("unlock", lambda: None)
     assert caplog.records == []
+
+
+def test_the_two_weeks_are_sent_at_start_up_and_then_by_the_daily_timer(monkeypatch):
+    import auto_worklog.__main__ as main_module
+
+    calls = []
+
+    class Integrations:
+        def on_week_summary_due(self):
+            calls.append("sent")
+
+    started = []
+
+    class FakeTimer:
+        def __init__(self, at, fire, jitter):
+            self.at, self.fire, self.jitter = at, fire, jitter
+
+        def start(self):
+            started.append(self)
+
+    monkeypatch.setattr(main_module, "DailyTimer", FakeTimer)
+
+    main_module.start_week_summary(Integrations(), "05:00")
+
+    assert calls == ["sent"]  # at start-up: the computer may have been off at the daily time, or the service just redeployed
+    [timer] = started
+    assert timer.at == "05:00" and timer.jitter == main_module.WEEK_SUMMARY_JITTER
+    timer.fire()
+    assert calls == ["sent", "sent"]  # and every day after that

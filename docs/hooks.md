@@ -107,6 +107,7 @@ stays as it is, and this is added:
 | When | What is also sent |
 |---|---|
 | every day at the given time, plus a random delay of up to 30 minutes (drawn once per day, so several computers do not all call Toggl and BIT at the same moment) | one `day_summary` with every day from Monday of last week up to today |
+| every start of auto-worklog (a restart after an upgrade too) | the same |
 | every unlock | the same |
 
 A computer that is asleep or off at the moment of that run skips it (it does not catch up later

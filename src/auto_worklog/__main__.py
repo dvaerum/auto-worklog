@@ -53,6 +53,15 @@ signal.signal(signal.SIGTERM, handler)
 signal.signal(signal.SIGUSR2, print_current_threads)
 
 
+def start_week_summary(integrations, at: str) -> None:
+    """Send the two weeks now, and again every day at ``at`` plus a random delay.
+
+    Now, because the daily time is easily missed: the computer was off or asleep, or the service
+    has just been restarted by an upgrade."""
+    run_trigger("hooks", integrations.on_week_summary_due)
+    DailyTimer(at, lambda: run_trigger("hooks", integrations.on_week_summary_due), jitter=WEEK_SUMMARY_JITTER).start()
+
+
 def run_trigger(name: str, trigger) -> None:
     """Run a trigger so that a failure is logged and never reaches the D-Bus handler."""
     try:
@@ -277,8 +286,8 @@ def main():
         logger.info("Hooks enabled for: %s", ", ".join(sorted(e for e, c in config.hooks.commands.items() if c)))
         if config.week_summary is not None:
             at = config.week_summary.at.strftime("%H:%M")
-            DailyTimer(at, lambda: run_trigger("hooks", integrations.on_week_summary_due), jitter=WEEK_SUMMARY_JITTER).start()
-            logger.info("Last week and this week are sent every day at %s (plus up to 30 minutes, drawn daily) and on every unlock", at)
+            start_week_summary(integrations, at)
+            logger.info("Last week and this week are sent at start-up, every day at %s (plus up to 30 minutes, drawn daily) and on every unlock", at)
 
     if config is not None and config.projects is not None:
         # Poked at startup and on every lock and unlock; the scheduler decides whether a sync is
