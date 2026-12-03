@@ -91,9 +91,11 @@ nothing). The last working day is re-sent on each lock as well, so a correction 
 first unlock (fixing a forgotten timer) reaches the consumer. The last working day is the day
 of the last lock before today, so weekends and holidays are handled.
 
-**Forgotten timers.** If a timer that started before today is still running, no summary is sent
-at all (it would be counted until midnight and sent as a wrong total); a warning says which
-entry. The next lock after it has been stopped sends the right totals.
+**Forgotten timers.** If a timer that started before today is still running, it would be counted
+until midnight into every day from then on and sent as a wrong total. So the days **from the day it
+started** are held back, with a warning that says which day; the days before it are still sent (a
+two-week summary loses only the spoiled days, not all of them). The next send after the timer has
+been stopped has the right totals.
 
 ## Sending the whole two weeks (`week_summary`)
 

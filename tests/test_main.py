@@ -63,3 +63,23 @@ def test_the_two_weeks_are_sent_at_start_up_and_then_by_the_daily_timer(monkeypa
     assert timer.at == "05:00" and timer.jitter == main_module.WEEK_SUMMARY_JITTER
     timer.fire()
     assert calls == ["sent", "forced"]  # and every day after that, whatever the 30 minute limit on start-ups and unlocks says
+
+
+def test_an_expected_failure_such_as_the_hourly_limit_is_one_warning_line_not_a_traceback(caplog):
+    from auto_worklog.toggl_rest import TogglQuotaError
+
+    def trigger():
+        raise TogglQuotaError(None, "limit")
+
+    with caplog.at_level(logging.WARNING):
+        run_trigger("unlock", trigger)
+    [record] = [r for r in caplog.records if "unlock" in r.getMessage()]
+    assert record.levelno == logging.WARNING and not record.exc_info
+
+
+def test_the_retry_clock_is_the_wall_clock_so_a_sleeping_laptop_retries_when_it_wakes():
+    import time
+
+    from auto_worklog.hooks import HookConfig, HookRunner
+
+    assert HookRunner(HookConfig(), start_thread=False)._now is time.time

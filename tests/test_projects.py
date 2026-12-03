@@ -293,3 +293,31 @@ def test_a_failing_service_does_not_stop_the_others_but_the_sync_counts_as_faile
         result = projects.run_project_sync(config, _Service(("kimai", broken), ("toggl", fine)))
     assert result is None and fine.created == ["10 (Alpha)"]  # so the scheduler tries again soon
     assert any("project sync failed for kimai" in r.getMessage() for r in caplog.records)
+
+
+def test_an_empty_project_list_is_a_failure_not_a_sync_that_found_nothing_to_do():
+    # `bit --json projects` printing [] (not signed in, a site that changed) must not look like success
+    with pytest.raises(RuntimeError, match="empty"):
+        ProjectSource([sys.executable, "-c", "print('[]')"], timeout=10).names()
+
+
+def test_the_sync_log_says_how_many_projects_the_list_had(monkeypatch, caplog):
+    import logging
+
+    projects, config = _source(monkeypatch, ["10 (Alpha)", "20 (Beta)"])
+    with caplog.at_level(logging.INFO):
+        projects.run_project_sync(config, _Service(("toggl", _Catalog({"10 (Alpha)": True, "20 (Beta)": True}))))
+    assert any("2 projects in the list" in r.getMessage() and "toggl projects synced" in r.getMessage() for r in caplog.records)
+
+
+def test_a_project_sync_with_an_empty_list_reports_the_failure_and_changes_nothing(monkeypatch, caplog):
+    import logging
+
+    from auto_worklog import projects
+
+    catalog = _Catalog({"10 (Alpha)": True})
+    config = projects.ProjectsConfig(command=[sys.executable, "-c", "print('[]')"], timeout=10)
+    with caplog.at_level(logging.WARNING):
+        assert projects.run_project_sync(config, _Service(("toggl", catalog))) is None
+    assert catalog.created == [] and catalog.set == []
+    assert any("empty" in r.getMessage() and "project sync failed" in r.getMessage() for r in caplog.records)

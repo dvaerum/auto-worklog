@@ -282,3 +282,62 @@ def test_work_entries_while_unreachable_raise_unavailable():
     fake = FakeApi(requests.exceptions.ConnectionError("no dns"), [])
     with pytest.raises(ServiceUnavailableError):
         handler_for(fake).entries_between(pendulum.date(2026, 11, 25), pendulum.date(2026, 11, 25))
+
+
+# -- the timer calls give up after a few tries and name a 402 for what it is ----------------------
+from toggl import exceptions as toggl_exceptions  # noqa: E402
+
+
+def _server_error():
+    return toggl_exceptions.TogglServerException(500, "boom")
+
+
+def test_starting_gives_up_after_a_few_server_errors_instead_of_retrying_forever(monkeypatch):
+    calls, pauses = [], []
+
+    def failing(**_kwargs):
+        calls.append(1)
+        raise _server_error()
+
+    monkeypatch.setattr(api.TimeEntry, "start_and_save", staticmethod(failing))
+    monkeypatch.setattr(toggl_service, "sleep", pauses.append)
+    with pytest.raises(ServiceUnavailableError, match="server errors"):
+        TogglService("t").start_entry("work")
+    assert len(calls) == 5 and pauses == [5] * 4  # five tries, a pause between them
+
+
+def test_starting_that_works_on_a_later_try_returns_the_entry(monkeypatch):
+    attempts = []
+
+    def flaky(**_kwargs):
+        attempts.append(1)
+        if len(attempts) < 3:
+            raise _server_error()
+        return _Raw(id=11)
+
+    monkeypatch.setattr(api.TimeEntry, "start_and_save", staticmethod(flaky))
+    monkeypatch.setattr(toggl_service, "sleep", lambda seconds: None)
+    assert TogglService("t").start_entry("work").id == "11"
+
+
+def test_stopping_gives_up_after_a_few_server_errors_too(monkeypatch):
+    class Failing(_Raw):
+        def stop_and_save(self, stop):
+            raise _server_error()
+
+    monkeypatch.setattr(api.TimeEntry.objects, "current", lambda: Failing())
+    monkeypatch.setattr(toggl_service, "sleep", lambda seconds: None)
+    with pytest.raises(ServiceUnavailableError, match="server errors"):
+        TogglService("t").stop_current_entry(pendulum.datetime(2026, 11, 25, 12))
+
+
+def test_a_402_from_the_timer_calls_is_the_hourly_limit_not_a_mystery_premium_error(monkeypatch):
+    from auto_worklog.toggl_rest import TogglQuotaError
+
+    def refused(**_kwargs):
+        raise toggl_exceptions.TogglPremiumException("Request tried to utilized Premium functionality on workspace which is not Premium!")
+
+    monkeypatch.setattr(api.TimeEntry, "start_and_save", staticmethod(refused))
+    with pytest.raises(TogglQuotaError) as caught:
+        TogglService("t").start_entry("work")
+    assert caught.value.expected is True and "402" in str(caught.value)

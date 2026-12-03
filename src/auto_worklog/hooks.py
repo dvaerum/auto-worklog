@@ -39,6 +39,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable, Union
 
+from .commandrun import run_command
+
 logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
@@ -122,7 +124,7 @@ class HookRunner:
         *,
         host: str | None = None,
         start_thread: bool = True,
-        now: Callable[[], float] = time.monotonic,
+        now: Callable[[], float] = time.time,  # the wall clock: it keeps counting while the laptop sleeps
         retry_poll: float = 30.0,
     ) -> None:
         self._now, self._retry_poll = now, retry_poll
@@ -273,7 +275,7 @@ class HookRunner:
     def _run_command(self, event: str, argv: list[str], body: str, env: dict[str, str]) -> None:
         name = argv[0]
         try:
-            done = subprocess.run(argv, input=body, capture_output=True, text=True, timeout=self._config.timeout, env=env, check=False)
+            done = run_command(argv, input=body, timeout=self._config.timeout, env=env)
         except subprocess.TimeoutExpired:
             logger.warning("hook command %s for %s timed out after %gs", name, event, self._config.timeout)
             return

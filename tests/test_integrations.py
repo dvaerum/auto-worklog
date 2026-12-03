@@ -310,3 +310,27 @@ def test_the_daily_run_is_never_held_back_by_that_limit(tmp_path):
     integrations.on_week_summary_due(force=True)  # the daily run is not
     runner.run_pending()
     assert [r["event"] for r in runs(out)].count("day_summary") == 2
+
+
+# -- one forgotten timer holds back only the days it spoils, not the whole summary ---------------
+def test_a_forgotten_timer_holds_back_only_the_days_from_when_it_started(tmp_path, caplog):
+    forgotten = WorkEntry(pendulum.datetime(2026, 11, 23, 8, tz=TZ), None, "left on", "Alpha")
+    earlier = WorkEntry(pendulum.datetime(2026, 11, 18, 8, tz=TZ), pendulum.datetime(2026, 11, 18, 12, tz=TZ), "work", "Alpha")
+    integrations, runner, out, _ = make(tmp_path, week_summary=True, range_lookup=lambda first, last: [earlier, forgotten])
+    with caplog.at_level(logging.WARNING):
+        integrations.on_week_summary_due(force=True)
+        runner.run_pending()
+    [only] = runs(out)
+    dates = [d["date"] for d in only["days"]]
+    assert dates == [f"2026-11-{n}" for n in range(16, 23)]  # Monday of last week to the day before it started
+    assert any("2026-11-23" in r.getMessage() and "still running" in r.getMessage() for r in caplog.records)
+    by_date = {d["date"]: d for d in only["days"]}
+    assert by_date["2026-11-18"]["entries"] == [{"project": "10", "minutes": 240, "comment": "work"}]
+
+
+def test_a_forgotten_timer_from_before_the_first_day_holds_back_everything(tmp_path):
+    forgotten = WorkEntry(pendulum.datetime(2026, 11, 10, 8, tz=TZ), None, "left on", "Alpha")
+    integrations, runner, out, _ = make(tmp_path, week_summary=True, range_lookup=lambda first, last: [forgotten])
+    integrations.on_week_summary_due(force=True)
+    runner.run_pending()
+    assert runs(out) == []  # nothing is trustworthy: the timer has been counted into every day

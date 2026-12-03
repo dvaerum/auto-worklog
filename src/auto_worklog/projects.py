@@ -20,6 +20,7 @@ from typing import Any, Callable, Optional
 
 import requests
 
+from .commandrun import run_command
 from .toggl_rest import TogglApi, TogglQuotaError
 
 logger = logging.getLogger(__name__)
@@ -50,7 +51,7 @@ class ProjectSource:
 
     def names(self) -> list[str]:
         try:
-            done = subprocess.run(self._argv, capture_output=True, text=True, timeout=self._timeout, check=False)
+            done = run_command(self._argv, timeout=self._timeout)
         except (OSError, subprocess.TimeoutExpired) as err:
             raise RuntimeError(f"could not run the project list command {self._argv[0]}: {err}") from err
         if done.returncode != 0:
@@ -59,9 +60,14 @@ class ProjectSource:
                 f"{(done.stderr or done.stdout).strip()[:500]}"
             )
         try:
-            return project_names(json.loads(done.stdout))
+            names = project_names(json.loads(done.stdout))
         except (json.JSONDecodeError, ValueError) as err:
             raise RuntimeError(f"the project list from {self._argv[0]} is not the expected JSON: {err}") from err
+        if not names:
+            # A source that failed quietly (not signed in, a page that changed) prints [] too; that
+            # must not be reported as a sync that found nothing to do.
+            raise RuntimeError(f"the project list from {self._argv[0]} is empty (is it signed in?); nothing was changed")
+        return names
 
 
 def _key(name: str) -> str:
@@ -180,8 +186,8 @@ def run_project_sync(config: ProjectsConfig, service) -> Optional[SyncResult]:
             failed = True
             continue
         logger.info(
-            "%s projects synced: %d created, %d archived, %d restored",
-            name, len(result.created), len(result.archived), len(result.unarchived),
+            "%s projects synced (%d projects in the list): %d created, %d archived, %d restored",
+            name, len(wanted), len(result.created), len(result.archived), len(result.unarchived),
         )
         total.created += result.created
         total.archived += result.archived

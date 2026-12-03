@@ -413,3 +413,20 @@ def test_a_waiting_send_is_picked_up_by_the_background_thread_when_due(tmp_path)
         time.sleep(0.02)
     assert len(runs(out)) == 1
     hooks.close(2)
+
+
+def test_a_hook_command_that_times_out_does_not_leave_what_it_started_running(tmp_path, caplog):
+    import os
+
+    pid_file = tmp_path / "child.pid"
+    code = "import subprocess, sys, time\nchild = subprocess.Popen(['sleep', '60'])\nopen(sys.argv[1], 'w').write(str(child.pid))\ntime.sleep(60)\n"
+    hooks = runner({"day_summary": [[sys.executable, "-c", code, str(pid_file)]]}, timeout=1, start_thread=False)
+    hooks.emit("day_summary", {"days": []})
+    with caplog.at_level(logging.WARNING):
+        hooks.run_pending()
+    assert any("timed out" in r.getMessage() for r in caplog.records)
+    child = int(pid_file.read_text())
+    deadline = time.time() + 5
+    while time.time() < deadline and os.path.exists(f"/proc/{child}") and open(f"/proc/{child}/stat").read().split(")")[-1].split()[0] != "Z":
+        time.sleep(0.05)
+    assert not os.path.exists(f"/proc/{child}") or open(f"/proc/{child}/stat").read().split(")")[-1].split()[0] == "Z"

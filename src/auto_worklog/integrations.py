@@ -116,22 +116,29 @@ class Integrations:
             everything = self._entries_between(days[0], days[-1])
             lookup = lambda day: everything  # noqa: E731
         now = self._now()
-        summaries = []
+        entries_by_day = {}
         for day in days:
             entries = lookup(day)
             if entries is None:  # offline mode: no token, nothing to report
                 logger.debug("no time entries available for %s, skipping the summary", day)
                 return None
-            forgotten = [e for e in entries if e.stop is None and e.start.date() < now.date()]
-            if forgotten:
-                # A timer left running since an earlier day would be counted until midnight and
-                # sent as a wrong total. Wait: a later lock re-sends once it has been stopped.
-                logger.warning(
-                    "a time entry started on %s is still running; not sending the summary for %s until it is stopped",
-                    forgotten[0].start.date().isoformat(), day.isoformat(),
-                )
-                return None
-            summaries.append(summarize_day(day, entries, self._mapping, now).to_dict())
+            entries_by_day[day] = entries
+        # A timer left running since an earlier day is counted until midnight into every day from
+        # then on, so those totals would be wrong; the days before it are not affected. A later
+        # send makes up for it once the timer has been stopped.
+        forgotten_since = min(
+            (e.start.date() for entries in entries_by_day.values() for e in entries if e.stop is None and e.start.date() < now.date()),
+            default=None,
+        )
+        kept = [day for day in days if forgotten_since is None or day < forgotten_since]
+        if forgotten_since is not None:
+            logger.warning(
+                "a time entry started on %s is still running; not sending the summaries from that day on until it is stopped",
+                forgotten_since.isoformat(),
+            )
+        if not kept:
+            return None
+        summaries = [summarize_day(day, entries_by_day[day], self._mapping, now).to_dict() for day in kept]
         return {"days": summaries}
 
     def close(self, wait: float = 10.0) -> None:

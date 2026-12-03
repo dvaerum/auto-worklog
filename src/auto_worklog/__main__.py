@@ -71,7 +71,11 @@ def run_trigger(name: str, trigger) -> None:
         # Expected while offline (laptop on the move, DNS not up yet): no traceback.
         logger.warning("Trigger %s skipped, a time service is unreachable: %s", name, err)
     except Exception as err:
-        logger.exception("Error in %s trigger: %s", name, err)
+        if getattr(err, "expected", False):
+            # A limit (Toggl's hourly one), not a bug: one line says it.
+            logger.warning("Trigger %s skipped: %s", name, err)
+        else:
+            logger.exception("Error in %s trigger: %s", name, err)
 
 
 def _resolve_token(args) -> str | None:

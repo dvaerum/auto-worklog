@@ -44,6 +44,29 @@ def _unavailable_when_offline(method):
     return wrapper
 
 
+_TRIES = 5  # server errors on a start or a stop: tried this many times, 5 s apart, then given up on
+_PAUSE = 5
+
+
+def _with_retries(what: str, call):
+    """Run a toggl-cli timer call, trying again after server errors a few times (not forever: the
+    caller is the lock/unlock handler), and naming a 402 for what it is."""
+    last = None
+    for attempt in range(_TRIES):
+        try:
+            return call()
+        except exceptions.TogglPremiumException as err:
+            # toggl-cli words every 402 as "Premium functionality"; for the timer it is the hourly
+            # request limit (30 an hour on the Free plan), or a plan that lacks a feature.
+            raise TogglQuotaError(None, str(err)) from err
+        except exceptions.TogglServerException as err:
+            last = err
+            logger.error("Toggl (%s) - server error, try %d of %d: %s", what, attempt + 1, _TRIES, err)
+            if attempt + 1 < _TRIES:
+                sleep(_PAUSE)
+    raise ServiceUnavailableError(f"{what}: Toggl kept answering with server errors ({last})") from last
+
+
 def _entry(raw) -> WorkEntry:
     """A toggl-cli entry as a plain one (the project name and tags are only read by entries_between)."""
     return WorkEntry(start=raw.start, stop=raw.stop, description=raw.description or "", id=str(raw.id))
@@ -106,14 +129,13 @@ class TogglService:
     def start_entry(self, description: str, start: Optional[pendulum.DateTime] = None) -> WorkEntry:
         start = start or pendulum.now()
         logger.debug("start_entry: description='%s', start=%s", description, start.to_datetime_string())
-        while True:
-            try:
-                raw = api.TimeEntry.start_and_save(description=description, start=start)
-                logger.debug("start_entry: created API entry with id=%s", raw.id)
-                return _entry(raw)
-            except exceptions.TogglServerException as err:
-                logger.error("Toggl (start_entry) - error: %s", err)
-                sleep(5)
+
+        def start_it():
+            raw = api.TimeEntry.start_and_save(description=description, start=start)
+            logger.debug("start_entry: created API entry with id=%s", raw.id)
+            return _entry(raw)
+
+        return _with_retries("start_entry", start_it)
 
     @_unavailable_when_offline
     def stop_current_entry(self, stop: Optional[pendulum.DateTime] = None) -> WorkEntry:
@@ -122,22 +144,21 @@ class TogglService:
         if raw is None:
             raise LookupError("no Toggl entry is running")
         logger.debug("stop_current_entry: entry=%s, stop=%s", raw.id, stop.to_datetime_string())
-        while True:
-            try:
-                if raw.start > stop:
-                    Notifications().send_notification(
-                        title="Error: Stop time < Start time",
-                        message="The stop time cannot be less then the start time, "
-                        "something went wrong and your need to manually set the stop time "
-                        "of the current Toggl entry",
-                    )
-                else:
-                    raw.stop_and_save(stop)
-                    logger.info("Stopped time entry (%s), at %s", raw.id, raw.stop.to_datetime_string())
-                return _entry(raw)
-            except exceptions.TogglServerException as err:
-                logger.error("Toggl (stop_current_entry) - error: %s", err)
-                sleep(5)
+
+        def stop_it():
+            if raw.start > stop:
+                Notifications().send_notification(
+                    title="Error: Stop time < Start time",
+                    message="The stop time cannot be less then the start time, "
+                    "something went wrong and your need to manually set the stop time "
+                    "of the current Toggl entry",
+                )
+            else:
+                raw.stop_and_save(stop)
+                logger.info("Stopped time entry (%s), at %s", raw.id, raw.stop.to_datetime_string())
+            return _entry(raw)
+
+        return _with_retries("stop_current_entry", stop_it)
 
     @_unavailable_when_offline
     def set_stop(self, entry: WorkEntry, stop: pendulum.DateTime) -> WorkEntry:
