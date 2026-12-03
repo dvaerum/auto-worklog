@@ -117,7 +117,10 @@ is `--ignore-closed-weeks`. Toggl's Free plan allows only 30 requests an hour (S
 HTTP 402 when they are used up, so a run is two requests (the entries of both weeks in one, and the
 project list, kept for ten minutes), the start-up and unlock sends keep 30 minutes apart, and after
 a 402 no request is sent until Toggl's window has reset (the log says when). The daily run is never
-held back.
+held back. Nothing is lost to the limit: a send Toggl refused (also when only a few requests are
+left, which are kept for the timer's start and stop, as they share the quota) waits for the window
+to reset and is then tried again, up to five times, and a newer send for the same thing replaces it.
+The waiting sends are in memory: a restart sends the weeks again anyway.
 
 ## Keeping Toggl projects in step with another tool
 

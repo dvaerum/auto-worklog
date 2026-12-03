@@ -24,33 +24,74 @@ class TogglQuotaError(Exception):
 
     expected = True  # logged as one line, not with a traceback: it is a limit, not a bug
 
-    def __init__(self, resets_in: Optional[int], detail: str = "") -> None:
+    def __init__(self, resets_in: Optional[int], detail: str = "", keeping: bool = False) -> None:
         self.resets_in = resets_in
-        if resets_in is not None:
+        if keeping and resets_in is not None:
+            minutes = max(1, round(resets_in / 60))
+            message = (
+                f"Toggl's hourly request limit is nearly used up, so the last few requests are kept for the timer; "
+                f"this waits about {minutes} minutes for the window to reset"
+            )
+        elif resets_in is not None:
             minutes = max(1, round(resets_in / 60))
             message = f"Toggl's hourly request limit is used up (30 an hour on the Free plan); it resets in about {minutes} minutes"
         else:
             message = f"Toggl answered 402 (Payment required: the hourly request limit, or a feature the plan lacks): {detail or 'no details'}"
         super().__init__(message)
 
+    @property
+    def retry_after(self) -> Optional[float]:
+        """Seconds until a refused send is worth trying again (a margin past the reset); None when
+        nothing says the limit will end, so it is not retried."""
+        return None if self.resets_in is None else self.resets_in + 5.0
+
 
 class QuotaGuard:
-    """Remembers that the quota is used up, for every caller in the process."""
+    """What the process knows about Toggl's quota, for every caller: that it is used up, how many
+    requests the last reply said were left, and the answer of the (rarely changing) /me lookup."""
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
         self._until = 0.0
+        self._remaining: Optional[int] = None
+        self._window_end = 0.0
+        self._me: dict[str, tuple[float, Any]] = {}
         self._lock = threading.Lock()
 
-    def check(self) -> None:
+    def check(self, reserve: int = 0) -> None:
+        """Refuse locally, without a request, while the quota is used up or only ``reserve``
+        requests are left of it (they belong to the timer, which cannot wait)."""
         with self._lock:
-            left = self._until - self._clock()
-        if left > 0:
-            raise TogglQuotaError(int(left) + 1)
+            now = self._clock()
+            blocked = self._until - now
+            window_left = self._window_end - now
+            thin = reserve > 0 and self._remaining is not None and window_left > 0 and self._remaining <= reserve
+        if blocked > 0:
+            raise TogglQuotaError(int(blocked) + 1)
+        if thin:
+            raise TogglQuotaError(int(window_left) + 1, keeping=True)
 
     def block(self, seconds: float) -> None:
         with self._lock:
             self._until = max(self._until, self._clock() + seconds)
+
+    def observe(self, headers: Any) -> None:
+        """Note the quota headers of a reply (absent on some plans: then nothing is held back)."""
+        remaining, resets = headers.get("X-Toggl-Quota-Remaining"), headers.get("X-Toggl-Quota-Resets-In")
+        if remaining is not None and resets is not None and str(remaining).isdigit() and str(resets).isdigit():
+            with self._lock:
+                self._remaining, self._window_end = int(remaining), self._clock() + int(resets)
+
+    ME_TTL = 3600.0
+
+    def cached_me(self, token: str) -> Any:
+        with self._lock:
+            found = self._me.get(token)
+        return found[1] if found is not None and self._clock() - found[0] < self.ME_TTL else None
+
+    def store_me(self, token: str, data: Any) -> None:
+        with self._lock:
+            self._me[token] = (self._clock(), data)
 
 
 DEFAULT_GUARD = QuotaGuard()
@@ -64,14 +105,24 @@ class TogglApi:
         timeout: float = 20.0,
         send: Callable[..., Any] = requests.request,
         guard: QuotaGuard = DEFAULT_GUARD,
+        reserve: int = 8,
     ) -> None:
         self._token, self._timeout, self._send, self._guard = token, timeout, send, guard
+        # Requests left in the window that these callers (summaries, the project sync) leave to the
+        # Toggl timer, whose start and stop share the quota and must not wait.
+        self._reserve = reserve
 
     def request(self, method: str, path: str, body: Optional[dict] = None, params: Optional[dict] = None) -> Any:
-        self._guard.check()
+        is_me = method == "GET" and path == "/me" and not params
+        if is_me:
+            known = self._guard.cached_me(self._token)
+            if known is not None:
+                return known  # the default workspace does not change; not worth a request each time
+        self._guard.check(self._reserve)
         response = self._send(
             method, API + path, json=body, params=params, auth=(self._token, "api_token"), timeout=self._timeout
         )
+        self._guard.observe(response.headers)
         if response.status_code == 402:
             resets = response.headers.get("X-Toggl-Quota-Resets-In")
             if resets is not None and str(resets).isdigit():
@@ -79,4 +130,7 @@ class TogglApi:
                 raise TogglQuotaError(int(resets))
             raise TogglQuotaError(None, str(getattr(response, "text", ""))[:200])
         response.raise_for_status()
-        return response.json()
+        data = response.json()
+        if is_me:
+            self._guard.store_me(self._token, data)
+        return data

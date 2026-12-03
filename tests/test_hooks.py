@@ -280,3 +280,136 @@ def test_an_expected_limit_is_logged_as_one_line_without_a_traceback(caplog):
         runner.run_pending()
     warning = next(r for r in caplog.records if "could not be produced" in r.getMessage())
     assert "hourly request limit" in warning.getMessage() and not warning.exc_info
+
+
+# -- a send Toggl refused for its hourly limit is kept and retried once the window has reset ---------
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+def limited_once(then):
+    """A producer that Toggl refuses for 10 minutes the first time and answers with `then` after."""
+    from auto_worklog.toggl_rest import TogglQuotaError
+
+    calls = []
+
+    def producer():
+        calls.append(1)
+        if len(calls) == 1:
+            raise TogglQuotaError(600)
+        return then
+
+    return producer, calls
+
+
+def test_a_send_refused_for_the_hourly_limit_is_sent_after_the_window_resets(tmp_path):
+    out, clock = tmp_path / "out", Clock()
+    hooks = runner({"day_summary": [writer(out)]}, start_thread=False, now=clock)
+    producer, _ = limited_once({"days": [{"date": "2026-11-25", "entries": []}]})
+    hooks.emit("day_summary", producer, key="day_summary:week")
+
+    hooks.run_pending()
+    assert runs(out) == []                      # refused: nothing sent yet
+
+    clock.now += 600                            # the window has not quite reset (a few seconds of margin)
+    hooks.release_due()
+    hooks.run_pending()
+    assert runs(out) == []
+
+    clock.now += 30
+    hooks.release_due()
+    hooks.run_pending()
+    [run] = runs(out)
+    assert run["stdin"]["days"] == [{"date": "2026-11-25", "entries": []}]
+
+
+def test_the_refusal_is_logged_with_when_it_will_be_tried_again(tmp_path, caplog):
+    hooks = runner({"day_summary": [writer(tmp_path / "out")]}, start_thread=False, now=Clock())
+    producer, _ = limited_once({"days": []})
+    hooks.emit("day_summary", producer)
+    with caplog.at_level(logging.WARNING):
+        hooks.run_pending()
+    message = next(r.getMessage() for r in caplog.records if "could not be produced" in r.getMessage())
+    assert "hourly request limit" in message and "trying again in about 10 minutes" in message
+
+
+def test_a_newer_send_with_the_same_key_replaces_the_waiting_one(tmp_path):
+    out, clock = tmp_path / "out", Clock()
+    hooks = runner({"day_summary": [writer(out)]}, start_thread=False, now=clock)
+    producer, calls = limited_once({"days": [{"date": "old"}]})
+    hooks.emit("day_summary", producer, key="k")
+    hooks.run_pending()                          # refused and waiting
+    hooks.emit("day_summary", {"days": [{"date": "new"}]}, key="k")
+    hooks.run_pending()
+    clock.now += 700
+    hooks.release_due()
+    hooks.run_pending()
+    assert [r["stdin"]["days"][0]["date"] for r in runs(out)] == ["new"]  # the old one is not sent a second time
+    assert len(calls) == 1
+
+
+def test_a_failure_that_is_not_a_limit_is_still_dropped_not_retried(tmp_path):
+    clock = Clock()
+    hooks = runner({"day_summary": [writer(tmp_path / "out")]}, start_thread=False, now=clock)
+    attempts = []
+
+    def broken():
+        attempts.append(1)
+        raise RuntimeError("a bug")
+
+    hooks.emit("day_summary", broken)
+    hooks.run_pending()
+    clock.now += 10_000
+    hooks.release_due()
+    hooks.run_pending()
+    assert len(attempts) == 1
+
+
+def test_a_waiting_send_does_not_hold_up_flush_or_close(tmp_path):
+    hooks = runner({"day_summary": [writer(tmp_path / "out")]}, start_thread=False, now=Clock())
+    producer, _ = limited_once({"days": []})
+    hooks.emit("day_summary", producer)
+    hooks.run_pending()
+    assert hooks.flush(0.5) is True   # the retry is minutes away: shutting down must not wait for it
+    hooks.close(0.5)
+
+
+def test_a_limit_that_keeps_refusing_is_given_up_after_a_few_tries(tmp_path, caplog):
+    from auto_worklog.toggl_rest import TogglQuotaError
+
+    clock, attempts = Clock(), []
+    hooks = runner({"day_summary": [writer(tmp_path / "out")]}, start_thread=False, now=clock)
+
+    def always_limited():
+        attempts.append(1)
+        raise TogglQuotaError(60)
+
+    hooks.emit("day_summary", always_limited)
+    with caplog.at_level(logging.WARNING):
+        for _ in range(20):
+            hooks.run_pending()
+            clock.now += 3600
+            hooks.release_due()
+    assert 1 < len(attempts) <= 8
+    assert any("giving up" in r.getMessage() for r in caplog.records)
+
+
+def test_a_waiting_send_is_picked_up_by_the_background_thread_when_due(tmp_path):
+    out, clock = tmp_path / "out", Clock()
+    hooks = runner({"day_summary": [writer(out)]}, now=clock, retry_poll=0.05)
+    producer, _ = limited_once({"days": []})
+    hooks.emit("day_summary", producer)
+    deadline = time.time() + 5
+    while time.time() < deadline and hooks.waiting() == 0:
+        time.sleep(0.02)
+    assert hooks.waiting() == 1 and runs(out) == []
+    clock.now += 700
+    deadline = time.time() + 5
+    while time.time() < deadline and not runs(out):
+        time.sleep(0.02)
+    assert len(runs(out)) == 1
+    hooks.close(2)

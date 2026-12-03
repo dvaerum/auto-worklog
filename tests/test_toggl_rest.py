@@ -96,3 +96,39 @@ def test_other_errors_stay_http_errors():
 
 def test_the_quota_error_is_marked_expected_so_the_log_needs_no_traceback():
     assert TogglQuotaError(60).expected is True
+
+
+# -- keep headroom for the timer, and do not repeat the /me lookup ----------------------------------
+def quota(remaining, resets_in=900):
+    return {"X-Toggl-Quota-Remaining": str(remaining), "X-Toggl-Quota-Resets-In": str(resets_in)}
+
+
+def test_when_few_requests_are_left_the_next_one_waits_and_keeps_them_for_the_timer():
+    clock = Clock()
+    toggl, sent, _ = api([Reply(200, {"a": 1}, quota(5, 900)), Reply(200, {"b": 2})], clock)
+    assert toggl.request("GET", "/x") == {"a": 1}         # the reply says 5 are left
+    with pytest.raises(TogglQuotaError) as caught:
+        toggl.request("GET", "/y")                          # not spent: the last few are for the timer
+    assert len(sent) == 1 and "kept for the timer" in str(caught.value) and caught.value.retry_after is not None
+    clock.now += 901                                        # the window is over
+    assert toggl.request("GET", "/y") == {"b": 2}
+
+
+def test_plenty_of_requests_left_means_no_waiting():
+    toggl, sent, _ = api([Reply(200, {"a": 1}, quota(25)), Reply(200, {"b": 2})])
+    toggl.request("GET", "/x")
+    assert toggl.request("GET", "/y") == {"b": 2} and len(sent) == 2
+
+
+def test_without_quota_headers_nothing_is_held_back():
+    toggl, sent, _ = api([Reply(200, {"a": 1}), Reply(200, {"b": 2})])
+    toggl.request("GET", "/x")
+    toggl.request("GET", "/y")
+    assert len(sent) == 2
+
+
+def test_the_default_workspace_lookup_is_made_once():
+    toggl, sent, _ = api([Reply(200, {"default_workspace_id": 7})])
+    assert toggl.request("GET", "/me") == {"default_workspace_id": 7}
+    assert toggl.request("GET", "/me") == {"default_workspace_id": 7}
+    assert len(sent) == 1

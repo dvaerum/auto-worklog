@@ -33,6 +33,7 @@ import re
 import socket
 import subprocess
 import threading
+import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -111,7 +112,22 @@ class HookConfig:
 
 
 class HookRunner:
-    def __init__(self, config: HookConfig, *, host: str | None = None, start_thread: bool = True) -> None:
+    # A send refused for Toggl's hourly limit waits for the window to reset and is tried again, a
+    # few times at most: a limit that does not end is not something to keep hammering.
+    MAX_DEFERRALS = 5
+
+    def __init__(
+        self,
+        config: HookConfig,
+        *,
+        host: str | None = None,
+        start_thread: bool = True,
+        now: Callable[[], float] = time.monotonic,
+        retry_poll: float = 30.0,
+    ) -> None:
+        self._now, self._retry_poll = now, retry_poll
+        self._deferred: dict[str, tuple[float, str, Payload]] = {}
+        self._tries: dict[str, int] = {}
         self._config = config
         self._host = host or socket.gethostname()
         self._start_thread = start_thread
@@ -132,7 +148,10 @@ class HookRunner:
         with self._cond:
             if self._closed:
                 return
-            self._pending[key if key is not None else f"#{next(self._numbers)}"] = (event, data)
+            name = key if key is not None else f"#{next(self._numbers)}"
+            self._deferred.pop(name, None)  # a newer send replaces one that was waiting out the limit
+            self._tries.pop(name, None)
+            self._pending[name] = (event, data)
             self._cond.notify_all()
             if self._start_thread and self._thread is None:
                 self._thread = threading.Thread(target=self._work, name="auto-worklog-hooks", daemon=True)
@@ -148,21 +167,56 @@ class HookRunner:
         with self._cond:
             if not self._pending:
                 return False
-            _, (event, data) = self._pending.popitem(last=False)
+            key, (event, data) = self._pending.popitem(last=False)
             self._busy = True
         try:
-            self._run(event, data)
+            delay = self._run(event, data)
         finally:
             with self._cond:
                 self._busy = False
                 self._cond.notify_all()
+        if delay is not None:
+            self._defer(key, event, data, delay)
         return True
+
+    def _defer(self, key: str, event: str, data: Payload, delay: float) -> None:
+        with self._cond:
+            if key in self._pending or self._closed:
+                return  # a newer send for the same thing is already queued
+            tries = self._tries.get(key, 0) + 1
+            if tries > self.MAX_DEFERRALS:
+                self._tries.pop(key, None)
+                logger.warning("the %s hook is still refused by Toggl's hourly limit; giving up on it", event)
+                return
+            self._tries[key] = tries
+            self._deferred[key] = (self._now() + delay, event, data)
+            self._cond.notify_all()
+
+    def release_due(self) -> None:
+        """Queue the sends whose wait is over."""
+        with self._cond:
+            self._release_due_locked()
+
+    def _release_due_locked(self) -> None:
+        now = self._now()
+        for key, (due, event, data) in list(self._deferred.items()):
+            if due <= now:
+                del self._deferred[key]
+                self._pending.setdefault(key, (event, data))
+                self._cond.notify_all()
+
+    def waiting(self) -> int:
+        """How many sends are waiting out Toggl's limit."""
+        with self._cond:
+            return len(self._deferred)
 
     def _work(self) -> None:
         while True:
             with self._cond:
+                self._release_due_locked()
                 while not self._pending and not self._closed:
-                    self._cond.wait()
+                    self._cond.wait(self._retry_poll if self._deferred else None)
+                    self._release_due_locked()
                 if self._closed and not self._pending:
                     return
             self._run_next()
@@ -178,7 +232,9 @@ class HookRunner:
             self._closed = True
             self._cond.notify_all()
 
-    def _run(self, event: str, data: Payload) -> None:
+    def _run(self, event: str, data: Payload) -> float | None:
+        """Run one event. Returns seconds to wait before trying again when Toggl refused the data
+        for its hourly limit, else None."""
         try:
             payload = data() if callable(data) else data
         except Exception as err:  # noqa: BLE001 - a producer failing (Toggl unreachable, ...) must
@@ -186,11 +242,13 @@ class HookRunner:
             # The type and the traceback say which call failed; the message alone (Toggl's own
             # words) did not, and was all there was to go on.
             # An expected failure (Toggl's hourly limit) is one line: it is a limit, not a bug to trace.
+            retry = getattr(err, "retry_after", None)
+            again = f"; trying again in about {max(1, round(retry / 60))} minutes" if retry else ""
             logger.warning(
-                "the data for the %s hook could not be produced: %s: %s", event, type(err).__name__, err,
+                "the data for the %s hook could not be produced: %s: %s%s", event, type(err).__name__, err, again,
                 exc_info=not getattr(err, "expected", False),
             )
-            return
+            return retry
         if payload is None:
             logger.debug("the %s hook has nothing to send", event)
             return
