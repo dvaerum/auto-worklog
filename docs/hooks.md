@@ -107,14 +107,17 @@ stays as it is, and this is added:
 | When | What is also sent |
 |---|---|
 | every day at the given time, plus a random delay of up to 30 minutes (drawn once per day, so several computers do not all call Toggl and BIT at the same moment) | one `day_summary` with every day from Monday of last week up to today |
-| every start of auto-worklog (a restart after an upgrade too) | the same |
-| every unlock | the same |
+| every start of auto-worklog (a restart after an upgrade too) | the same, unless the weeks were sent in the last 30 minutes |
+| every unlock | the same, unless the weeks were sent in the last 30 minutes |
 
 A computer that is asleep or off at the moment of that run skips it (it does not catch up later
 in the day; the next unlock sends the same summary anyway). The consumer must be idempotent
 and should be told to leave weeks that were closed in the meantime alone: for `bit sync` that
-is `--ignore-closed-weeks`. Each run asks Toggl for every one of those days, so it is a few
-seconds of work, off the event thread.
+is `--ignore-closed-weeks`. Toggl's Free plan allows only 30 requests an hour (Starter 240, Premium 600) and answers
+HTTP 402 when they are used up, so a run is two requests (the entries of both weeks in one, and the
+project list, kept for ten minutes), the start-up and unlock sends keep 30 minutes apart, and after
+a 402 no request is sent until Toggl's window has reset (the log says when). The daily run is never
+held back.
 
 ## Keeping Toggl projects in step with another tool
 

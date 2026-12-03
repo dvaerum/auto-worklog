@@ -47,8 +47,11 @@ class Integrations:
         tracker: TrackerView,
         now: Callable[[], pendulum.DateTime] = pendulum.now,
         week_summary: bool = False,
+        entries_between: Optional[Callable[[date, date], Optional[Sequence[WorkEntry]]]] = None,
     ) -> None:
         self._week_summary = week_summary
+        self._entries_between = entries_between
+        self._last_week_request: Optional[pendulum.DateTime] = None
         self._runner = runner
         self._mapping = mapping
         self._entries_for = entries_for
@@ -76,8 +79,17 @@ class Integrations:
         if self._week_summary:
             self.on_week_summary_due()
 
-    def on_week_summary_due(self) -> None:
-        """Last week and this week, as one summary (the daily run and every unlock)."""
+    # Toggl's Free plan allows 30 requests an hour, so the weeks are not re-sent on every unlock.
+    WEEK_SUMMARY_MIN_GAP = pendulum.duration(minutes=30)
+
+    def on_week_summary_due(self, force: bool = False) -> None:
+        """Last week and this week, as one summary: the daily run (``force``) and, at most once per
+        30 minutes, every unlock and the start-up."""
+        now = self._now()
+        if not force and self._last_week_request is not None and now - self._last_week_request < self.WEEK_SUMMARY_MIN_GAP:
+            logger.debug("the weeks were sent less than 30 minutes ago; not again")
+            return
+        self._last_week_request = now
         self._runner.emit("day_summary", lambda: self.summary_payload(self.week_days()), key="day_summary:week")
 
     def week_days(self) -> list[date]:
@@ -98,6 +110,11 @@ class Integrations:
     ) -> Optional[dict[str, Any]]:
         """The ``{"days": [...]}`` document for ``days``; None if the entries are unavailable."""
         lookup = entries_for or self._entries_for
+        if entries_for is None and len(days) > 1 and self._entries_between is not None:
+            # One request for the whole range; each day then picks out what overlaps it (the
+            # summary clips entries to the day, so the others add nothing).
+            everything = self._entries_between(days[0], days[-1])
+            lookup = lambda day: everything  # noqa: E731
         now = self._now()
         summaries = []
         for day in days:
@@ -167,4 +184,5 @@ def build_integrations(
         tracker,
         now,
         week_summary=config.week_summary is not None,
+        entries_between=lambda first, last: toggl_factory().get_work_entries_between(first, last),
     )

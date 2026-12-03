@@ -59,7 +59,7 @@ def start_week_summary(integrations, at: str) -> None:
     Now, because the daily time is easily missed: the computer was off or asleep, or the service
     has just been restarted by an upgrade."""
     run_trigger("hooks", integrations.on_week_summary_due)
-    DailyTimer(at, lambda: run_trigger("hooks", integrations.on_week_summary_due), jitter=WEEK_SUMMARY_JITTER).start()
+    DailyTimer(at, lambda: run_trigger("hooks", lambda: integrations.on_week_summary_due(force=True)), jitter=WEEK_SUMMARY_JITTER).start()
 
 
 def run_trigger(name: str, trigger) -> None:

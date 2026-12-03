@@ -13,6 +13,7 @@ import requests
 from toggl import api, utils, exceptions
 
 from .notification import Notifications
+from .toggl_rest import TogglApi, TogglQuotaError
 from .worklog import WorkEntry
 
 logger = logging.getLogger(__name__)
@@ -136,25 +137,39 @@ class _TogglHandler:
 
         return self._entries
 
-    @_unavailable_when_offline
+    def _api(self) -> TogglApi:
+        return TogglApi(self.get_token())
+
     def get_work_entries(self, day) -> Optional[List[WorkEntry]]:
         """The time entries that overlap ``day`` as plain values, or None in offline mode
         (no token: there is nothing to ask, which is not the same as an empty day)."""
+        return self.get_work_entries_between(day, day)
+
+    @_unavailable_when_offline
+    def get_work_entries_between(self, first, last) -> Optional[List[WorkEntry]]:
+        """The time entries that overlap the days ``first`` to ``last``, in ONE request (Toggl's
+        Free plan allows 30 an hour), or None in offline mode.
+
+        It starts a day early: an entry that began the evening before may run into the first day."""
         if self.get_token() is None:
             return None
-        day_start = pendulum.datetime(day.year, day.month, day.day, tz=pendulum.now().timezone)
-        # start a day early: an entry that began the evening before may run into this day
+        zone = pendulum.now().timezone
+        start = pendulum.datetime(first.year, first.month, first.day, tz=zone).subtract(days=1)
+        stop = pendulum.datetime(last.year, last.month, last.day, tz=zone).add(days=1)
         try:
-            found = list(api.TimeEntry.objects.filter(start=day_start.subtract(days=1), stop=day_start.add(days=1)))
-        except _NETWORK_ERRORS:
-            raise  # the decorator turns these into TogglUnavailableError
+            found = self._api().request(
+                "GET", "/me/time_entries", params={"start_date": start.isoformat(), "end_date": stop.isoformat()}
+            ) or []
+        except (*_NETWORK_ERRORS, TogglQuotaError):
+            raise  # the decorator turns the network ones into TogglUnavailableError; the limit says what it is
         except Exception as err:  # noqa: BLE001 - re-raised with the step named
-            raise TogglLookupError(f"listing the time entries of {day.isoformat()}: {err}") from err
+            raise TogglLookupError(f"listing the time entries of {first.isoformat()} to {last.isoformat()}: {err}") from err
+
         names: Optional[dict[int, str]] = None
         refreshed = False
         work_entries = []
         for entry in found:
-            project_id = entry.__dict__.get("project_id")  # where toggl-cli keeps it; None for "no project"
+            project_id = entry.get("project_id")
             project = None
             if project_id is not None:
                 if names is None:
@@ -162,23 +177,28 @@ class _TogglHandler:
                 if project_id not in names and not refreshed:
                     names, refreshed = self._project_names(refresh=True), True  # a project made since the list was read
                 project = names.get(project_id)
-            work_entries.append(self._work_entry(entry, project))
+            work_entries.append(
+                WorkEntry(
+                    start=pendulum.parse(entry["start"]).in_timezone(zone),
+                    stop=pendulum.parse(entry["stop"]).in_timezone(zone) if entry.get("stop") else None,
+                    description=entry.get("description") or "",
+                    project=project,
+                    tags=tuple(sorted(entry.get("tags") or ())),
+                )
+            )
         return work_entries
 
     _PROJECT_NAMES_TTL = 600.0
 
     def _project_names(self, refresh: bool = False) -> dict[int, str]:
-        """The workspace's projects, id -> name, read as one list and kept for a few minutes.
-
-        An entry's ``.project`` is a request of its own (``GET /projects/<id>``) and Toggl answered
-        it with 402 "Premium" while the project *list* (the request the project sync makes)
-        worked, so names are looked up here instead."""
+        """The workspace's projects, id -> name, read as one list and kept for a few minutes (the
+        entries name their project only by id)."""
         cached = getattr(self, "_project_cache", None)
         if not refresh and cached is not None and time.monotonic() - cached[0] < self._PROJECT_NAMES_TTL:
             return cached[1]
         try:
             names = self._fetch_project_names()
-        except _NETWORK_ERRORS:
+        except (*_NETWORK_ERRORS, TogglQuotaError):
             raise
         except Exception as err:  # noqa: BLE001 - re-raised with the step named
             raise TogglLookupError(f"listing the Toggl projects: {err}") from err
@@ -186,19 +206,9 @@ class _TogglHandler:
         return names
 
     def _fetch_project_names(self) -> dict[int, str]:
-        from .projects import TogglProjects, token_request
+        from .projects import TogglProjects
 
-        return TogglProjects(token_request(self.get_token())).names_by_id()
-
-    @staticmethod
-    def _work_entry(entry, project: Optional[str]) -> WorkEntry:
-        return WorkEntry(
-            start=entry.start,
-            stop=entry.stop,
-            description=entry.description or "",
-            project=project,
-            tags=tuple(sorted(entry.tags or ())),
-        )
+        return TogglProjects(self._api().request).names_by_id()
 
     def get_entries_started_today(self) -> List[api.TimeEntry]:
         today = pendulum.now()

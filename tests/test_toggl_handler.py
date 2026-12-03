@@ -105,65 +105,116 @@ def test_retry_sleep_really_sleeps():
 
 
 # -- entries for the day summary -------------------------------------------------------------
-class _Obj:
-    def __init__(self, **kw):
-        self.__dict__.update(kw)
+TZ = "Europe/Copenhagen"
 
 
-def test_work_entries_are_plain_values_with_project_name_tags_and_description(monkeypatch):
-    import pendulum
-    from auto_worklog.worklog import WorkEntry
+class FakeApi:
+    """Toggl's REST API for one workspace: the entries of `entries`, the projects of `projects`."""
 
-    start = pendulum.datetime(2026, 11, 25, 8, 0, tz="Europe/Copenhagen")
-    fakes = [
-        _Obj(start=start, stop=start.add(hours=2), description="planning", project_id=7, tags={"b", "a"}),
-        _Obj(start=start.add(hours=3), stop=None, description=None, project_id=None, tags=None),
-    ]
-    seen = {}
+    def __init__(self, entries=None, projects=None):
+        self.entries, self.projects, self.calls = entries or [], projects or [], []
 
-    def fake_filter(**conditions):
-        seen.update(conditions)
-        return fakes
+    def request(self, method, path, body=None, params=None):
+        self.calls.append((method, path, params))
+        if isinstance(self.entries, Exception) and path == "/me/time_entries":
+            raise self.entries
+        if isinstance(self.projects, Exception) and "/projects" in path:
+            raise self.projects
+        if path == "/me":
+            return {"default_workspace_id": 7}
+        if path == "/me/time_entries":
+            return self.entries
+        if path.startswith("/workspaces/7/projects"):
+            return self.projects
+        raise AssertionError(path)
 
-    monkeypatch.setattr(api.TimeEntry.objects, "filter", fake_filter)
+    def count(self, path_part):
+        return sum(1 for _, path, _ in self.calls if path_part in path)
+
+
+def handler_for(api_fake):
     handler = TogglHandler(token="t")
     handler._project_cache = None
-    handler._fetch_project_names = lambda: {7: "Alpha"}
-
-    entries = handler.get_work_entries(pendulum.date(2026, 11, 25))
-
-    assert entries == [
-        WorkEntry(start=start, stop=start.add(hours=2), description="planning", project="Alpha", tags=("a", "b")),
-        WorkEntry(start=start.add(hours=3), stop=None, description="", project=None, tags=()),
-    ]
-    # the window starts a day early so an entry that began the evening before is seen too
-    assert seen["start"] == pendulum.datetime(2026, 11, 24, tz=start.timezone)
-    assert seen["stop"] == pendulum.datetime(2026, 11, 26, tz=start.timezone)
+    handler._api = lambda: api_fake
+    return handler
 
 
-class _NoProject:
-    """An entry without a project, as toggl-cli really has it: reading `.project` raises
-    AttributeError ("has not set mapping field") instead of giving None."""
-
-    def __init__(self, **kw):
-        self.__dict__.update(kw)
-
-    @property
-    def project(self):
-        raise AttributeError("Instance Working (#1) has not set mapping field 'project'/'project_id'")
+def entry_json(**kw):
+    base = {"id": 1, "start": "2026-11-25T07:00:00+00:00", "stop": "2026-11-25T09:00:00+00:00",
+            "description": "planning", "project_id": None, "tags": []}
+    return {**base, **kw}
 
 
-def test_an_entry_without_a_project_is_read_as_having_none(monkeypatch):
-    import pendulum
-    from auto_worklog.worklog import WorkEntry
+def test_work_entries_are_plain_values_with_project_name_tags_and_description():
+    fake = FakeApi(
+        [entry_json(project_id=7, tags=["b", "a"]), entry_json(id=2, start="2026-11-25T11:00:00+00:00", stop=None, description=None)],
+        [{"id": 7, "name": "Alpha", "active": True}],
+    )
+    entries = handler_for(fake).get_work_entries(pendulum.date(2026, 11, 25))
+    assert entries[0].project == "Alpha" and entries[0].tags == ("a", "b") and entries[0].description == "planning"
+    assert entries[0].start == pendulum.datetime(2026, 11, 25, 8, tz=TZ) and entries[0].stop == pendulum.datetime(2026, 11, 25, 10, tz=TZ)
+    assert entries[1].project is None and entries[1].stop is None and entries[1].description == ""  # a running entry
 
-    start = pendulum.datetime(2026, 11, 25, 8, 0, tz="Europe/Copenhagen")
-    fake = _NoProject(start=start, stop=start.add(hours=1), description="Working", tags=None)
-    monkeypatch.setattr(api.TimeEntry.objects, "filter", lambda **_: [fake])
 
-    entries = TogglHandler(token="t").get_work_entries(pendulum.date(2026, 11, 25))
+def test_a_whole_range_of_days_is_one_request_for_the_entries():
+    fake = FakeApi([entry_json()], [])
+    handler_for(fake).get_work_entries_between(pendulum.date(2026, 11, 16), pendulum.date(2026, 11, 25))
+    assert fake.count("/me/time_entries") == 1
+    [(_, _, params)] = [c for c in fake.calls if c[1] == "/me/time_entries"]
+    # a day early, like before: an entry that began the evening before may run into the first day
+    assert pendulum.parse(params["start_date"]) == pendulum.datetime(2026, 11, 15, tz=TZ)
+    assert pendulum.parse(params["end_date"]) == pendulum.datetime(2026, 11, 26, tz=TZ)
 
-    assert entries == [WorkEntry(start=start, stop=start.add(hours=1), description="Working", project=None, tags=())]
+
+def test_one_day_asks_for_the_day_before_up_to_the_end_of_the_day():
+    fake = FakeApi([], [])
+    handler_for(fake).get_work_entries(pendulum.date(2026, 11, 25))
+    [(_, _, params)] = [c for c in fake.calls if c[1] == "/me/time_entries"]
+    assert pendulum.parse(params["start_date"]) == pendulum.datetime(2026, 11, 24, tz=TZ)
+    assert pendulum.parse(params["end_date"]) == pendulum.datetime(2026, 11, 26, tz=TZ)
+
+
+def test_the_project_list_is_fetched_once_and_reused():
+    fake = FakeApi([entry_json(project_id=7)], [{"id": 7, "name": "Alpha", "active": True}])
+    handler = handler_for(fake)
+    handler.get_work_entries(pendulum.date(2026, 11, 25))
+    handler.get_work_entries(pendulum.date(2026, 11, 24))
+    assert fake.count("/projects") == 1
+
+
+def test_an_unknown_project_refreshes_the_list_once_and_then_reads_as_none():
+    fake = FakeApi([entry_json(project_id=99), entry_json(id=2, project_id=99)], [{"id": 7, "name": "Alpha", "active": True}])
+    entries = handler_for(fake).get_work_entries(pendulum.date(2026, 11, 25))
+    assert [e.project for e in entries] == [None, None]
+    assert fake.count("/projects") == 2  # the first fill, and one refresh for an id that was not in it (not one per entry)
+
+
+def test_an_entry_without_a_project_never_needs_the_list():
+    fake = FakeApi([entry_json(project_id=None)], [])
+    [entry] = handler_for(fake).get_work_entries(pendulum.date(2026, 11, 25))
+    assert entry.project is None and fake.count("/projects") == 0
+
+
+def test_a_refused_entry_list_names_the_range_and_that_it_was_the_list():
+    fake = FakeApi(RuntimeError("boom from toggl"), [])
+    with pytest.raises(toggl_handler.TogglLookupError) as caught:
+        handler_for(fake).get_work_entries_between(pendulum.date(2026, 11, 16), pendulum.date(2026, 11, 25))
+    assert "listing the time entries" in str(caught.value) and "2026-11-16" in str(caught.value) and "boom from toggl" in str(caught.value)
+
+
+def test_a_refused_project_list_names_that_it_was_the_project_list():
+    fake = FakeApi([entry_json(project_id=7)], RuntimeError("boom from toggl"))
+    with pytest.raises(toggl_handler.TogglLookupError) as caught:
+        handler_for(fake).get_work_entries(pendulum.date(2026, 11, 25))
+    assert "listing the Toggl projects" in str(caught.value)
+
+
+def test_the_hourly_limit_passes_through_as_itself_not_as_a_lookup_error():
+    from auto_worklog.toggl_rest import TogglQuotaError
+
+    for broken in (FakeApi(TogglQuotaError(900), []), FakeApi([entry_json(project_id=7)], TogglQuotaError(900))):
+        with pytest.raises(TogglQuotaError):
+            handler_for(broken).get_work_entries(pendulum.date(2026, 11, 25))
 
 
 def test_work_entries_in_offline_mode_are_none_not_an_empty_day():
@@ -172,119 +223,7 @@ def test_work_entries_in_offline_mode_are_none_not_an_empty_day():
     assert TogglHandler().get_work_entries(pendulum.date(2026, 11, 25)) is None
 
 
-def test_work_entries_while_unreachable_raise_unavailable(monkeypatch):
-    import pendulum
-
-    def boom(**_):
-        raise requests.exceptions.ConnectionError("no dns")
-
-    monkeypatch.setattr(api.TimeEntry.objects, "filter", boom)
+def test_work_entries_while_unreachable_raise_unavailable():
+    fake = FakeApi(requests.exceptions.ConnectionError("no dns"), [])
     with pytest.raises(TogglUnavailableError):
-        TogglHandler(token="t").get_work_entries(pendulum.date(2026, 11, 25))
-
-
-# -- when Toggl refuses, the log must say which request it was ----------------------------------
-class _ProjectEntry:
-    """An entry that names its project by id, as toggl-cli stores it. Reading `.project` would be a
-    request of its own (GET /projects/<id>), which Toggl answered with 402 "Premium"; it must not happen."""
-
-    start = pendulum.datetime(2026, 11, 25, 8, 0, tz="Europe/Copenhagen")
-    stop = start.add(hours=1)
-    description = "Working"
-    tags = None
-
-    def __init__(self, project_id):
-        self.__dict__["project_id"] = project_id
-
-    @property
-    def project(self):
-        raise AssertionError("the project must come from the project list, not from a request per entry")
-
-
-def handler_with_projects(monkeypatch, entries, names, fetches=None):
-    monkeypatch.setattr(api.TimeEntry.objects, "filter", lambda **_: entries)
-    handler = TogglHandler(token="t")
-    handler._project_cache = None
-
-    def fetch():
-        if fetches is not None:
-            fetches.append(1)
-        if isinstance(names, Exception):
-            raise names
-        return names
-
-    handler._fetch_project_names = fetch
-    return handler
-
-
-def test_a_refused_entry_list_names_the_day_and_that_it_was_the_list(monkeypatch):
-    def refuse(**_):
-        raise RuntimeError("Request tried to utilized Premium functionality on workspace which is not Premium!")
-
-    monkeypatch.setattr(api.TimeEntry.objects, "filter", refuse)
-    with pytest.raises(toggl_handler.TogglLookupError) as caught:
-        TogglHandler(token="t").get_work_entries(pendulum.date(2026, 11, 25))
-    message = str(caught.value)
-    assert "listing the time entries" in message and "2026-11-25" in message and "Premium" in message
-    assert isinstance(caught.value.__cause__, RuntimeError)  # the original error stays attached for the traceback
-
-
-def test_the_project_name_comes_from_the_project_list_not_from_a_request_per_entry(monkeypatch):
-    handler = handler_with_projects(monkeypatch, [_ProjectEntry(7)], {7: "10 (Alpha)"})
-    [entry] = handler.get_work_entries(pendulum.date(2026, 11, 25))
-    assert entry.project == "10 (Alpha)"
-
-
-def test_the_project_list_is_fetched_once_and_reused(monkeypatch):
-    fetches = []
-    handler = handler_with_projects(monkeypatch, [_ProjectEntry(7), _ProjectEntry(7)], {7: "10 (Alpha)"}, fetches)
-    handler.get_work_entries(pendulum.date(2026, 11, 25))
-    handler.get_work_entries(pendulum.date(2026, 11, 24))
-    assert len(fetches) == 1
-
-
-def test_an_unknown_project_refreshes_the_list_once_and_then_reads_as_none(monkeypatch):
-    fetches = []
-    handler = handler_with_projects(monkeypatch, [_ProjectEntry(99), _ProjectEntry(99)], {7: "10 (Alpha)"}, fetches)
-    entries = handler.get_work_entries(pendulum.date(2026, 11, 25))
-    assert [e.project for e in entries] == [None, None]
-    assert len(fetches) == 2  # the first fill, and one refresh for the id that was not in it (not one per entry)
-
-
-def test_an_entry_without_a_project_never_needs_the_list(monkeypatch):
-    fetches = []
-    handler = handler_with_projects(monkeypatch, [_NoProject(start=_ProjectEntry.start, stop=_ProjectEntry.stop, description="Working", tags=None)], {}, fetches)
-    [entry] = handler.get_work_entries(pendulum.date(2026, 11, 25))
-    assert entry.project is None and fetches == []
-
-
-def test_a_refused_project_list_names_that_it_was_the_project_list(monkeypatch):
-    refused = RuntimeError("Request tried to utilized Premium functionality on workspace which is not Premium!")
-    handler = handler_with_projects(monkeypatch, [_ProjectEntry(7)], refused)
-    with pytest.raises(toggl_handler.TogglLookupError) as caught:
-        handler.get_work_entries(pendulum.date(2026, 11, 25))
-    assert "listing the Toggl projects" in str(caught.value) and "Premium" in str(caught.value)
-
-
-def test_a_network_failure_is_still_toggl_unavailable_not_a_lookup_error(monkeypatch):
-    def down(**_):
-        raise requests.exceptions.ConnectionError("no route")
-
-    monkeypatch.setattr(api.TimeEntry.objects, "filter", down)
-    with pytest.raises(TogglUnavailableError):
-        TogglHandler(token="t").get_work_entries(pendulum.date(2026, 11, 25))
-
-
-def test_the_real_toggl_cli_keeps_an_entrys_project_id_where_the_handler_reads_it():
-    """The handler reads `entry.__dict__["project_id"]` instead of `.project` (a request per entry);
-    this pins that spot against the real library, which the fakes above cannot."""
-    from toggl import utils
-
-    config = utils.Config.factory(None)
-    config.api_token = "x"
-    common = dict(config=config, workspace_id=5, start="2026-11-25T08:00:00+00:00", stop="2026-11-25T09:00:00+00:00",
-                  description="Working", tags=[], duration=3600)
-    with_project = api.TimeEntry.deserialize(id=1, project_id=7, **common)
-    without = api.TimeEntry.deserialize(id=2, project_id=None, **common)
-    assert with_project.__dict__.get("project_id") == 7
-    assert without.__dict__.get("project_id") is None
+        handler_for(fake).get_work_entries(pendulum.date(2026, 11, 25))

@@ -226,3 +226,19 @@ def test_a_run_that_raises_is_treated_as_a_failure_and_the_scheduler_survives():
     sched.poke()  # must not raise
     clock.now += 300
     sched.poke()
+
+
+def test_a_project_sync_that_hits_the_hourly_limit_is_a_logged_failure_not_a_crash(monkeypatch, caplog):
+    import logging
+
+    from auto_worklog import projects
+    from auto_worklog.toggl_rest import TogglQuotaError
+
+    def refuse(*_a, **_k):
+        raise TogglQuotaError(900)
+
+    monkeypatch.setattr(projects, "sync_projects", refuse)
+    monkeypatch.setattr(projects.ProjectSource, "names", lambda self: ["10 (Alpha)"])
+    with caplog.at_level(logging.WARNING):
+        assert projects.run_project_sync(projects.ProjectsConfig(command=["x"]), "tok") is None
+    assert any("hourly request limit" in r.getMessage() and "project sync failed" in r.getMessage() for r in caplog.records)

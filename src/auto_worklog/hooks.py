@@ -185,7 +185,11 @@ class HookRunner:
             # not kill the worker: the event is dropped and the next one gets a fresh try.
             # The type and the traceback say which call failed; the message alone (Toggl's own
             # words) did not, and was all there was to go on.
-            logger.warning("the data for the %s hook could not be produced: %s: %s", event, type(err).__name__, err, exc_info=True)
+            # An expected failure (Toggl's hourly limit) is one line: it is a limit, not a bug to trace.
+            logger.warning(
+                "the data for the %s hook could not be produced: %s: %s", event, type(err).__name__, err,
+                exc_info=not getattr(err, "expected", False),
+            )
             return
         if payload is None:
             logger.debug("the %s hook has nothing to send", event)

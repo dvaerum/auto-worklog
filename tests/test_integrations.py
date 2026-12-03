@@ -39,7 +39,7 @@ class FakeTracker:
         return self.last_lock_day
 
 
-def make(tmp_path, events=("screen_locked", "screen_unlocked", "day_summary"), tracker=None, entries=None, week_summary=False):
+def make(tmp_path, events=("screen_locked", "screen_unlocked", "day_summary"), tracker=None, entries=None, week_summary=False, clock=None, range_lookup=None):
     out = tmp_path / "out"
     runner = HookRunner(HookConfig(commands={e: [writer(out)] for e in events}), host="h", start_thread=False)
     asked = []
@@ -50,7 +50,10 @@ def make(tmp_path, events=("screen_locked", "screen_unlocked", "day_summary"), t
             return entries(day)
         return entries if entries is not None else [WorkEntry(pendulum.datetime(day.year, day.month, day.day, 8, tz=TZ), pendulum.datetime(day.year, day.month, day.day, 12, tz=TZ), "work", "Alpha")]
 
-    integrations = Integrations(runner, MAPPING, entries_for, tracker or FakeTracker(), now=lambda: NOW, week_summary=week_summary)
+    integrations = Integrations(
+        runner, MAPPING, entries_for, tracker or FakeTracker(), now=clock or (lambda: NOW), week_summary=week_summary,
+        entries_between=range_lookup,
+    )
     return integrations, runner, out, asked
 
 
@@ -248,3 +251,47 @@ def test_without_week_summary_the_old_rules_still_apply(tmp_path):
     integrations.on_screen_unlocked()
     runner.run_pending()
     assert [r["event"] for r in runs(out)] == ["screen_unlocked"]  # not the first unlock: nothing more
+
+
+# -- Toggl allows few requests an hour: one request per summary, and not on every unlock ---------------
+def test_a_week_summary_asks_for_the_whole_range_once_not_once_per_day(tmp_path):
+    asked = []
+
+    def between(first, last):
+        asked.append((first, last))
+        return [WorkEntry(pendulum.datetime(2026, 11, 24, 8, tz=TZ), pendulum.datetime(2026, 11, 24, 12, tz=TZ), "work", "Alpha")]
+
+    integrations, runner, out, per_day = make(tmp_path, week_summary=True, range_lookup=between)
+    integrations.on_week_summary_due(force=True)
+    runner.run_pending()
+    assert asked == [(pendulum.date(2026, 11, 16), TODAY)] and per_day == []  # one request, no per-day ones
+    [only] = runs(out)
+    by_date = {d["date"]: d for d in only["days"]}
+    assert len(by_date) == 10
+    assert by_date["2026-11-24"]["entries"] == [{"project": "10", "minutes": 240, "comment": "work"}]
+    assert by_date["2026-11-23"]["entries"] == []  # an entry on another day does not leak into it
+
+
+def test_the_weeks_at_unlock_and_start_up_are_sent_at_most_once_per_30_minutes(tmp_path):
+    now = [NOW]
+    integrations, runner, out, _ = make(tmp_path, week_summary=True, tracker=FakeTracker(unlocks_today=3), clock=lambda: now[0])
+    integrations.on_week_summary_due()          # start-up
+    runner.run_pending()                        # (queued duplicates would collapse into one, so run it before the next)
+    now[0] = NOW.add(minutes=29)
+    integrations.on_screen_unlocked()           # an unlock soon after: not again
+    runner.run_pending()
+    assert [r["event"] for r in runs(out)].count("day_summary") == 1
+    now[0] = NOW.add(minutes=31)
+    integrations.on_screen_unlocked()
+    runner.run_pending()
+    assert [r["event"] for r in runs(out)].count("day_summary") == 2
+
+
+def test_the_daily_run_is_never_held_back_by_that_limit(tmp_path):
+    integrations, runner, out, _ = make(tmp_path, week_summary=True)
+    integrations.on_week_summary_due()
+    runner.run_pending()
+    integrations.on_week_summary_due()          # held back: it was just sent
+    integrations.on_week_summary_due(force=True)  # the daily run is not
+    runner.run_pending()
+    assert [r["event"] for r in runs(out)].count("day_summary") == 2

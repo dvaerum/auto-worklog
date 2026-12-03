@@ -266,3 +266,17 @@ def test_a_payload_that_could_not_be_produced_is_logged_with_its_kind_and_a_trac
     warning = next(r for r in caplog.records if "could not be produced" in r.getMessage())
     assert "Refused" in warning.getMessage() and "Toggl said no" in warning.getMessage()
     assert warning.exc_info is not None  # the traceback goes with it, so the failing call can be read off
+
+
+def test_an_expected_limit_is_logged_as_one_line_without_a_traceback(caplog):
+    from auto_worklog.toggl_rest import TogglQuotaError
+
+    def producer():
+        raise TogglQuotaError(900)
+
+    runner = HookRunner(HookConfig(commands={"day_summary": [["true"]]}), host="h", start_thread=False)
+    runner.emit("day_summary", producer)
+    with caplog.at_level(logging.DEBUG):
+        runner.run_pending()
+    warning = next(r for r in caplog.records if "could not be produced" in r.getMessage())
+    assert "hourly request limit" in warning.getMessage() and not warning.exc_info

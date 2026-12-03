@@ -42,8 +42,8 @@ def test_the_two_weeks_are_sent_at_start_up_and_then_by_the_daily_timer(monkeypa
     calls = []
 
     class Integrations:
-        def on_week_summary_due(self):
-            calls.append("sent")
+        def on_week_summary_due(self, force=False):
+            calls.append("forced" if force else "sent")
 
     started = []
 
@@ -62,4 +62,4 @@ def test_the_two_weeks_are_sent_at_start_up_and_then_by_the_daily_timer(monkeypa
     [timer] = started
     assert timer.at == "05:00" and timer.jitter == main_module.WEEK_SUMMARY_JITTER
     timer.fire()
-    assert calls == ["sent", "sent"]  # and every day after that
+    assert calls == ["sent", "forced"]  # and every day after that, whatever the 30 minute limit on start-ups and unlocks says

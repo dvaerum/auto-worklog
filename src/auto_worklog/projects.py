@@ -20,10 +20,9 @@ from typing import Any, Callable, Optional
 
 import requests
 
+from .toggl_rest import TogglApi, TogglQuotaError
+
 logger = logging.getLogger(__name__)
-
-API = "https://api.track.toggl.com/api/v9"
-
 
 @dataclass(frozen=True)
 class ProjectsConfig:
@@ -101,14 +100,8 @@ Request = Callable[..., Any]
 
 
 def token_request(token: str, timeout: float = 20.0) -> Request:
-    """A ``request(method, path, body=None)`` function for the Toggl REST API."""
-
-    def request(method: str, path: str, body: Optional[dict] = None) -> Any:
-        response = requests.request(method, API + path, json=body, auth=(token, "api_token"), timeout=timeout)
-        response.raise_for_status()
-        return response.json()
-
-    return request
+    """A ``request(method, path, body=None)`` function for the Toggl REST API (quota aware)."""
+    return TogglApi(token, timeout=timeout).request
 
 
 class TogglProjects:
@@ -170,7 +163,7 @@ def run_project_sync(config: ProjectsConfig, token: Optional[str]) -> Optional[S
     try:
         wanted = ProjectSource(config.command, config.timeout).names()
         result = sync_projects(TogglProjects(token_request(token)), wanted)
-    except (RuntimeError, requests.exceptions.RequestException) as err:
+    except (RuntimeError, requests.exceptions.RequestException, TogglQuotaError) as err:
         logger.warning("project sync failed: %s", err)
         return None
     logger.info(
