@@ -140,37 +140,53 @@ class SyncResult:
     unarchived: list[str] = field(default_factory=list)
 
 
-def sync_projects(toggl: TogglProjects, wanted: list[str]) -> SyncResult:
-    plan = plan_sync(toggl.existing(), wanted)
+def sync_projects(catalog, wanted: list[str]) -> SyncResult:
+    """Make one service's projects match ``wanted``; ``catalog`` is its ProjectCatalog."""
+    plan = plan_sync(catalog.existing(), wanted)
     result = SyncResult()
     for name in plan.create:
-        toggl.create(name)
+        catalog.create(name)
         result.created.append(name)
     for name in plan.unarchive:
-        toggl.set_active(name, True)
+        catalog.set_active(name, True)
         result.unarchived.append(name)
     for name in plan.archive:
-        toggl.set_active(name, False)
+        catalog.set_active(name, False)
         result.archived.append(name)
     return result
 
 
-def run_project_sync(config: ProjectsConfig, token: Optional[str]) -> Optional[SyncResult]:
-    """One full pass; None when there is no token (offline mode) or the list is unavailable."""
-    if not token:
-        logger.debug("project sync skipped: no Toggl token")
+def run_project_sync(config: ProjectsConfig, service) -> Optional[SyncResult]:
+    """One full pass over every service whose projects can be kept in step (all the ones in use).
+
+    None when there is nothing to keep in step (offline mode), the list is unavailable, or any
+    service failed (so the scheduler tries them all again soon; syncing again changes nothing that
+    is already right)."""
+    catalogs = list(service.catalogs())
+    if not catalogs:
+        logger.debug("project sync skipped: no time service with projects")
         return None
     try:
         wanted = ProjectSource(config.command, config.timeout).names()
-        result = sync_projects(TogglProjects(token_request(token)), wanted)
-    except (RuntimeError, requests.exceptions.RequestException, TogglQuotaError) as err:
+    except RuntimeError as err:
         logger.warning("project sync failed: %s", err)
         return None
-    logger.info(
-        "Toggl projects synced: %d created, %d archived, %d restored",
-        len(result.created), len(result.archived), len(result.unarchived),
-    )
-    return result
+    total, failed = SyncResult(), False
+    for name, catalog in catalogs:
+        try:
+            result = sync_projects(catalog, wanted)
+        except Exception as err:  # noqa: BLE001 - one service failing (down, refused, over its limit) must not stop the others
+            logger.warning("project sync failed for %s: %s", name, err)
+            failed = True
+            continue
+        logger.info(
+            "%s projects synced: %d created, %d archived, %d restored",
+            name, len(result.created), len(result.archived), len(result.unarchived),
+        )
+        total.created += result.created
+        total.archived += result.archived
+        total.unarchived += result.unarchived
+    return None if failed else total
 
 
 class ProjectSyncScheduler:

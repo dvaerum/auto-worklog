@@ -20,7 +20,8 @@ from auto_worklog.worklog import MappingConfig, summarize_day
 from auto_worklog.lock_screen_notifier import LockScreenNotifier
 from auto_worklog.notification import Notifications
 from auto_worklog.tracker import Tracker
-from auto_worklog.toggl_handler import TogglHandler, TogglUnavailableError, TokenStatus
+from auto_worklog import services
+from auto_worklog.services.base import ServiceUnavailableError, TokenStatus
 from auto_worklog import logic as l
 
 # The daily run happens this many seconds after its set time at the latest: a random delay per day.
@@ -66,9 +67,9 @@ def run_trigger(name: str, trigger) -> None:
     """Run a trigger so that a failure is logged and never reaches the D-Bus handler."""
     try:
         trigger()
-    except TogglUnavailableError as err:
+    except ServiceUnavailableError as err:
         # Expected while offline (laptop on the move, DNS not up yet): no traceback.
-        logger.warning("Trigger %s skipped, Toggl is unreachable: %s", name, err)
+        logger.warning("Trigger %s skipped, a time service is unreachable: %s", name, err)
     except Exception as err:
         logger.exception("Error in %s trigger: %s", name, err)
 
@@ -97,10 +98,10 @@ def _resolve_token(args) -> str | None:
     return None
 
 
-def _print_day_summary(day_text: str, token: str | None, config: AppConfig | None) -> int:
+def _print_day_summary(day_text: str, service, config: AppConfig | None) -> int:
     """``--print-day-summary``: the document a ``day_summary`` hook would receive."""
-    if not token:
-        logger.error("--print-day-summary needs a Toggl token (--token or --token-file)")
+    if service.offline:
+        logger.error("--print-day-summary needs a time service (--token or --token-file, or services in the config)")
         return 2
     try:
         day = parse_day(day_text, pendulum.today().date())
@@ -108,9 +109,9 @@ def _print_day_summary(day_text: str, token: str | None, config: AppConfig | Non
         logger.error("%s", err)
         return 2
     try:
-        entries = TogglHandler(token=token).get_work_entries(day)
-    except TogglUnavailableError as err:
-        logger.error("Toggl is unreachable: %s", err)
+        entries = service.entries_between(day, day)
+    except ServiceUnavailableError as err:
+        logger.error("The time service is unreachable: %s", err)
         return 1
     mapping = config.mapping if config else MappingConfig()
     summary = summarize_day(day, entries or [], mapping, pendulum.now())
@@ -229,27 +230,32 @@ def main():
             sys.exit(2)
 
     token = _resolve_token(args)
+    try:
+        service = services.build(config.services if config else (), token)
+    except (ValueError, OSError) as err:
+        logger.error("Cannot set up the time service: %s", err)
+        sys.exit(2)
+    services.set_service(service)
     if args.print_day_summary:
-        sys.exit(_print_day_summary(args.print_day_summary, token, config))
+        sys.exit(_print_day_summary(args.print_day_summary, service, config))
 
-    if token:
-        logger.debug("Startup: Toggl token provided, validating...")
-        toggl = TogglHandler(token=token)
-        status = toggl.check_token()
+    if service.offline:
+        logger.debug("Startup: no time service configured, running in offline mode")
+    for member in service.members():
+        logger.debug("Startup: checking %s...", member.name)
+        status = member.check()
         if status is TokenStatus.VALID:
-            logger.info("Toggl token validated")
+            logger.info("%s is ready", member.name)
         elif status is TokenStatus.INVALID:
-            # Needs the user: the token was rejected.
-            logger.error("Toggl token was rejected (invalid or revoked)")
+            # Needs the user: the credentials were rejected.
+            logger.error("%s rejected the credentials (invalid or revoked)", member.name)
             Notifications().send_notification(
                 title="Auto Worklog",
-                message="The Toggl token was rejected. Time entries will not be synced.",
+                message=f"{member.name} rejected the credentials. Time entries will not be synced there.",
             )
         else:
-            # Transient: no network yet, or Toggl is down. Nothing to fix.
-            logger.warning("Toggl API is unreachable, time entries may not be synced")
-    else:
-        logger.debug("Startup: No Toggl token provided, running in offline mode")
+            # Transient: no network yet, or the service is down. Nothing to fix.
+            logger.warning("%s is unreachable, time entries may not be synced there", member.name)
 
     tracker = Tracker()
 
@@ -276,7 +282,7 @@ def main():
     # had their say (they may fix a forgotten timer), before anything is sent to hooks.
     integrations = None
     if config is not None and any(config.hooks.commands.values()):
-        integrations = build_integrations(config, tracker=TrackerAdapter(Tracker), toggl_factory=TogglHandler)
+        integrations = build_integrations(config, tracker=TrackerAdapter(Tracker), service=service)
         lock_screen_notifier.subscribe_to_lock_notification(
             lambda: run_trigger("hooks", integrations.on_screen_locked)
         )
@@ -292,7 +298,7 @@ def main():
     if config is not None and config.projects is not None:
         # Poked at startup and on every lock and unlock; the scheduler decides whether a sync is
         # due, so a failed one (the site down) is retried and a good one repeated.
-        project_sync = ProjectSyncScheduler(lambda: run_project_sync(config.projects, token))
+        project_sync = ProjectSyncScheduler(lambda: run_project_sync(config.projects, service))
         lock_screen_notifier.subscribe_to_lock_notification(lambda: run_trigger("projects", project_sync.poke))
         lock_screen_notifier.subscribe_to_unlock_notification(lambda: run_trigger("projects", project_sync.poke))
         project_sync.poke()

@@ -173,16 +173,23 @@ def build_integrations(
     config: AppConfig,
     *,
     tracker: TrackerView,
-    toggl_factory: Callable[[], Any],
+    service: Any,
     now: Callable[[], pendulum.DateTime] = pendulum.now,
 ) -> Integrations:
     """Wire the hook runner, the mapping and the time entry source together."""
+    if service.offline:
+        # Nothing real behind it: "no entries known" is not the same as an empty day, so no summary.
+        one_day = lambda day: None  # noqa: E731
+        many_days = lambda first, last: None  # noqa: E731
+    else:
+        one_day = lambda day: service.entries_between(day, day)  # noqa: E731
+        many_days = service.entries_between
     return Integrations(
         HookRunner(config.hooks),
         config.mapping,
-        lambda day: toggl_factory().get_work_entries(day),
+        one_day,
         tracker,
         now,
         week_summary=config.week_summary is not None,
-        entries_between=lambda first, last: toggl_factory().get_work_entries_between(first, last),
+        entries_between=many_days,
     )

@@ -147,7 +147,7 @@ matches, so the summary hands `bit sync` the very names that were created: no ma
   warning and skipped; the rest still run.
 * Queued `day_summary` requests for the same day collapse into one, and the Toggl lookup only
   happens if a `day_summary` hook is configured.
-* In offline mode (no Toggl token) there is no `day_summary`.
+* In offline mode (no time service configured) there is no `day_summary`.
 * Stdout of a hook is logged at info level, so `bit sync`'s report is in the journal.
 
 ## Trying it

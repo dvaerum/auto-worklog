@@ -189,12 +189,27 @@ def test_build_integrations_uses_the_config_and_the_toggl_factory(tmp_path):
         {"hooks": {"day_summary": [writer(out)]}, "summary": {"rules": [{"toggl_project": "Alpha", "project": "10"}]}}
     )
 
-    class FakeToggl:
-        def get_work_entries(self, day):
+    class FakeService:
+        offline = False
+
+        def entries_between(self, first, last):
+            day = first
             return [WorkEntry(pendulum.datetime(day.year, day.month, day.day, 8, tz=TZ), pendulum.datetime(day.year, day.month, day.day, 9, tz=TZ), "x", "Alpha")]
 
-    integrations = build_integrations(config, tracker=FakeTracker(last_lock_day=TODAY), toggl_factory=FakeToggl, now=lambda: NOW)
+    integrations = build_integrations(config, tracker=FakeTracker(last_lock_day=TODAY), service=FakeService(), now=lambda: NOW)
     assert integrations.summary_payload([TODAY])["days"][0]["entries"] == [{"project": "10", "minutes": 60, "comment": "x"}]
+    integrations.close(1)
+
+
+def test_offline_there_is_no_summary_not_an_empty_one(tmp_path):
+    from auto_worklog.config import parse_config
+    from auto_worklog.integrations import build_integrations
+    from auto_worklog.services.memory import MemoryService
+
+    config = parse_config({"hooks": {"day_summary": [writer(tmp_path / "out")]}})
+    integrations = build_integrations(config, tracker=FakeTracker(), service=MemoryService(), now=lambda: NOW)
+    assert integrations.summary_payload([TODAY]) is None
+    assert integrations.summary_payload([TODAY, TODAY.subtract(days=1)]) is None
     integrations.close(1)
 
 

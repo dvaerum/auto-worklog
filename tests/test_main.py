@@ -3,7 +3,7 @@
 import logging
 
 from auto_worklog.__main__ import run_trigger
-from auto_worklog.toggl_handler import TogglUnavailableError
+from auto_worklog.services.base import ServiceUnavailableError as TogglUnavailableError
 
 
 def test_toggl_unavailable_is_a_warning_without_traceback(caplog):

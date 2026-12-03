@@ -41,6 +41,7 @@ class AppConfig:
     mapping: MappingConfig
     projects: ProjectsConfig | None = None
     week_summary: WeekSummaryConfig | None = None
+    services: tuple[dict, ...] = ()  # the time services to use; the first is the primary
 
 
 def _only(data: dict, allowed: set[str], where: str) -> None:
@@ -129,10 +130,26 @@ def _week_summary(data: Any) -> WeekSummaryConfig:
     return WeekSummaryConfig(at=time(hour, minute))
 
 
+def _services(data: Any) -> tuple[dict, ...]:
+    from auto_worklog import services
+
+    if not isinstance(data, list):
+        raise ConfigError("services must be a list of objects, each with a 'kind'")
+    for number, spec in enumerate(data, 1):
+        where = f"services[{number}]"
+        if not isinstance(spec, dict):
+            raise ConfigError(f"{where} must be an object with a 'kind'")
+        try:
+            services.check_spec(spec)
+        except ValueError as err:
+            raise ConfigError(f"{where}: {err}") from err
+    return tuple(dict(spec) for spec in data)
+
+
 def parse_config(data: Any) -> AppConfig:
     if not isinstance(data, dict):
         raise ConfigError("the config must be a JSON object")
-    _only(data, {"hooks", "hook_timeout", "summary", "projects", "week_summary"}, "config")
+    _only(data, {"hooks", "hook_timeout", "summary", "projects", "week_summary", "services"}, "config")
     timeout = data.get("hook_timeout", 60)
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
         raise ConfigError(f"hook_timeout must be a positive number of seconds, got {timeout!r}")
@@ -141,6 +158,7 @@ def parse_config(data: Any) -> AppConfig:
         mapping=_mapping(data.get("summary", {})),
         projects=_projects(data["projects"]) if "projects" in data else None,
         week_summary=_week_summary(data["week_summary"]) if "week_summary" in data else None,
+        services=_services(data["services"]) if "services" in data else (),
     )
 
 

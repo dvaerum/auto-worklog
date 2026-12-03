@@ -228,17 +228,68 @@ def test_a_run_that_raises_is_treated_as_a_failure_and_the_scheduler_survives():
     sched.poke()
 
 
+class _Service:
+    def __init__(self, *catalogs):
+        self._catalogs = list(catalogs)
+
+    def catalogs(self):
+        return self._catalogs
+
+
+class _Catalog:
+    def __init__(self, existing, fail=None):
+        self._existing, self._fail, self.created, self.set = existing, fail, [], []
+
+    def existing(self):
+        if self._fail:
+            raise self._fail
+        return self._existing
+
+    def create(self, name):
+        self.created.append(name)
+
+    def set_active(self, name, active):
+        self.set.append((name, active))
+
+
+def _source(monkeypatch, names):
+    from auto_worklog import projects
+
+    monkeypatch.setattr(projects.ProjectSource, "names", lambda self: names)
+    return projects, projects.ProjectsConfig(command=["x"])
+
+
 def test_a_project_sync_that_hits_the_hourly_limit_is_a_logged_failure_not_a_crash(monkeypatch, caplog):
     import logging
 
-    from auto_worklog import projects
     from auto_worklog.toggl_rest import TogglQuotaError
 
-    def refuse(*_a, **_k):
-        raise TogglQuotaError(900)
-
-    monkeypatch.setattr(projects, "sync_projects", refuse)
-    monkeypatch.setattr(projects.ProjectSource, "names", lambda self: ["10 (Alpha)"])
+    projects, config = _source(monkeypatch, ["10 (Alpha)"])
+    service = _Service(("toggl", _Catalog({}, fail=TogglQuotaError(900))))
     with caplog.at_level(logging.WARNING):
-        assert projects.run_project_sync(projects.ProjectsConfig(command=["x"]), "tok") is None
+        assert projects.run_project_sync(config, service) is None
     assert any("hourly request limit" in r.getMessage() and "project sync failed" in r.getMessage() for r in caplog.records)
+
+
+def test_offline_with_no_service_that_has_projects_nothing_is_synced(monkeypatch):
+    projects, config = _source(monkeypatch, ["10 (Alpha)"])
+    assert projects.run_project_sync(config, _Service()) is None
+
+
+def test_every_service_that_has_projects_is_kept_in_step(monkeypatch):
+    projects, config = _source(monkeypatch, ["10 (Alpha)", "20 (Beta)"])
+    first, second = _Catalog({"10 (Alpha)": True}), _Catalog({})
+    result = projects.run_project_sync(config, _Service(("toggl", first), ("solidtime", second)))
+    assert first.created == ["20 (Beta)"] and second.created == ["10 (Alpha)", "20 (Beta)"]
+    assert result is not None and len(result.created) == 3
+
+
+def test_a_failing_service_does_not_stop_the_others_but_the_sync_counts_as_failed(monkeypatch, caplog):
+    import logging
+
+    projects, config = _source(monkeypatch, ["10 (Alpha)"])
+    broken, fine = _Catalog({}, fail=RuntimeError("down")), _Catalog({})
+    with caplog.at_level(logging.WARNING):
+        result = projects.run_project_sync(config, _Service(("kimai", broken), ("toggl", fine)))
+    assert result is None and fine.created == ["10 (Alpha)"]  # so the scheduler tries again soon
+    assert any("project sync failed for kimai" in r.getMessage() for r in caplog.records)

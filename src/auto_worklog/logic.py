@@ -6,7 +6,8 @@ import pendulum
 
 from .tracker import Tracker, ScreenState
 from .notification import Notifications
-from .toggl_handler import TogglHandler
+from .services import get_service
+from .services.base import entries_started_today, entries_stopped_today
 
 logger = logging.getLogger(__name__)
 
@@ -43,8 +44,8 @@ def _if_yes_then_stop_toggl(msg_id: int, action_id: int) -> None:
         if entry is None:
             raise Exception("No entry found, cannot stop Toggle, implement handler for this case!!!")
 
-        toggl_handler = TogglHandler()
-        toggl_handler.stop_current_entry(entry.datetime)
+        service = get_service()
+        service.stop_current_entry(entry.datetime)
 
 
 def _if_yes_then_start_toggl(msg_id: int, action_id: int) -> None:
@@ -54,10 +55,10 @@ def _if_yes_then_start_toggl(msg_id: int, action_id: int) -> None:
         if entry is None:
             raise Exception("No entry found, cannot start Toggle, implement handler for this case!!!")
 
-        toggl_handler = TogglHandler()
-        time_entry = toggl_handler.start_entry(
+        service = get_service()
+        time_entry = service.start_entry(
             description="Working",
-            start_time=entry.datetime,
+            start=entry.datetime,
         )
         logger.info("Started time entry (%s), at %s",
                      time_entry.id, time_entry.start.to_datetime_string())
@@ -70,10 +71,10 @@ def _if_yes_then_start_toggl_for_the_1st_time_today(msg_id: int, action_id: int)
         if entry is None:
             raise Exception("No entry found, cannot start Toggle, implement handler for this case!!!")
 
-        toggl_handler = TogglHandler()
-        time_entry = toggl_handler.start_entry(
+        service = get_service()
+        time_entry = service.start_entry(
             description="Working",
-            start_time=entry.datetime.subtract(minutes=5),
+            start=entry.datetime.subtract(minutes=5),
         )
         logger.info("Started time entry (%s), at %s",
                      time_entry.id, time_entry.start.to_datetime_string())
@@ -81,7 +82,7 @@ def _if_yes_then_start_toggl_for_the_1st_time_today(msg_id: int, action_id: int)
 
 def first_unlock_today() -> None:
     tracker = Tracker()
-    toggl_handler = TogglHandler()
+    service = get_service()
     notifications = Notifications()
 
     unlock_entries = tracker.from_today_only().filter(state=ScreenState.UNLOCKED)
@@ -99,13 +100,13 @@ def first_unlock_today() -> None:
     logger.debug("first_unlock_today: unlock=%s, last_lock_yesterday=%s",
                  unlock_entry.datetime, tracker_entry.datetime if tracker_entry else None)
 
-    current_entry = toggl_handler.get_current_entry()
+    current_entry = service.current_entry()
     logger.debug("first_unlock_today: current_entry=%s", 
                  current_entry.id if current_entry else None)
     if current_entry is not None:
         if current_entry.start.date() == pendulum.today().date():
             logger.debug("first_unlock_today: current entry started today, checking for manually stopped entries")
-            time_entries = toggl_handler.get_entries_stopped_today()
+            time_entries = entries_stopped_today(service)
 
             # Find the time entry which started the latest
             earliest_stopped_time_entry = None
@@ -130,8 +131,7 @@ def first_unlock_today() -> None:
                     pass
 
                 else:
-                    earliest_stopped_time_entry.stop = tracker_entry.datetime
-                    earliest_stopped_time_entry.save()
+                    service.set_stop(earliest_stopped_time_entry, tracker_entry.datetime)
 
             notifications.send_notification(
                 title='Manually stopped Toggl which was forgotten yesterday',
@@ -175,7 +175,7 @@ def first_unlock_today() -> None:
                 )
                 notifications.wait_for_message_ids(message_ids)
 
-            current_entry = toggl_handler.get_current_entry()
+            current_entry = service.current_entry()
 
     if current_entry is None:
         logger.debug("first_unlock_today: no current entry, first_unlock_today trigger")
@@ -203,15 +203,15 @@ def first_unlock_today() -> None:
 
 def unlock() -> None:
     tracker = Tracker()
-    toggl_handler = TogglHandler()
+    service = get_service()
     notifications = Notifications()
 
     unlock_count = tracker.from_today_only().filter(state=ScreenState.UNLOCKED).__len__()
-    entries_today_count = toggl_handler.get_entries_started_today_count()
+    entries_today_count = len(entries_started_today(service))
     logger.debug("unlock: unlock_count=%d, entries_today_count=%d", unlock_count, entries_today_count)
     
     if unlock_count > 1 and entries_today_count > 0:
-        current_entry = toggl_handler.get_current_entry()
+        current_entry = service.current_entry()
         logger.debug("unlock: current_entry=%s", current_entry.id if current_entry else None)
         if current_entry is None:
             logger.debug("unlock: no current entry but entries exist today, unlock trigger")
@@ -243,7 +243,7 @@ class Break(NamedTuple):
     start: pendulum.DateTime
     end: pendulum.DateTime
     period: pendulum.Interval
-    toggl_entry: Optional[Any] = None
+    time_entry: Optional[Any] = None
 
     def to_str(self) -> str:
         return "{period} min ({start} - {end})".format(
@@ -264,7 +264,7 @@ def check_for_lunch_break_when_unlocking() -> None:
     lunch_break_start_dt = pendulum.now().replace(hour=11, minute=00, second=0, microsecond=0)
     lunch_break_end_dt = pendulum.now().replace(hour=13, minute=45, second=0, microsecond=0)
 
-    toggl_handler = TogglHandler()
+    service = get_service()
     notifications = Notifications()
 
     # Check if there is a change that I have come back from lunch break
@@ -274,7 +274,7 @@ def check_for_lunch_break_when_unlocking() -> None:
         logger.debug("lunch_break: skipping (before 11:40)")
         return
 
-    current_entry = toggl_handler.get_current_entry()
+    current_entry = service.current_entry()
     logger.debug("lunch_break: current_entry=%s", current_entry.id if current_entry else None)
     if current_entry is None:
         logger.debug("lunch_break: skipping (no current entry)")
@@ -324,25 +324,25 @@ def check_for_lunch_break_when_unlocking() -> None:
     
     logger.debug("lunch_break: %d breaks after current_entry.start filter", len(tmp_lunch_breaks))
 
-    only_handle_stop_time_for_toggl_entries = False
+    only_handle_stop_time_for_entries = False
     if tmp_lunch_breaks.__len__() == 0:
-        _toggl_entries = toggl_handler.get_entries_started_today()
-        toggl_entries = [
-            toggl_entry for toggl_entry in _toggl_entries
-            if toggl_entry.stop and lunch_break_start_dt < toggl_entry.stop < lunch_break_end_dt
+        _time_entries = entries_started_today(service)
+        time_entries = [
+            time_entry for time_entry in _time_entries
+            if time_entry.stop and lunch_break_start_dt < time_entry.stop < lunch_break_end_dt
         ]
 
-        for toggl_entry in toggl_entries:
+        for time_entry in time_entries:
             for _break in breaks:
-                if toggl_entry.stop in _break.period:
+                if time_entry.stop in _break.period:
                     _new_break = Break(
                         start=_break.start,
                         end=_break.end,
                         period=_break.period,
-                        toggl_entry=toggl_entry,
+                        time_entry=time_entry,
                     )
                     tmp_lunch_breaks.append(_new_break)
-                    only_handle_stop_time_for_toggl_entries = True
+                    only_handle_stop_time_for_entries = True
 
     if tmp_lunch_breaks.__len__() >= 1:
         logger.debug("lunch_break: %d candidate breaks found, lunch_break trigger", len(tmp_lunch_breaks))
@@ -350,25 +350,24 @@ def check_for_lunch_break_when_unlocking() -> None:
 
         def lunch_break(msg_id, action_id):
             if action_id == 3:
-                _toggl_handler = TogglHandler()
+                _service = get_service()
                 _lunch_break = lunch_breaks[msg_id]
 
-                if only_handle_stop_time_for_toggl_entries:
-                    _lunch_break.toggl_entry.stop = _lunch_break.start
-                    _lunch_break.toggl_entry.save()
+                if only_handle_stop_time_for_entries:
+                    updated = _service.set_stop(_lunch_break.time_entry, _lunch_break.start)
                     logger.info("Updated stopped time entry (%s), at %s",
-                                _lunch_break.toggl_entry.id,
-                                _lunch_break.toggl_entry.start.to_datetime_string())
+                                updated.id,
+                                updated.start.to_datetime_string())
 
                 else:
-                    time_entry_stop = _toggl_handler.stop_current_entry(_lunch_break.start)
+                    time_entry_stop = _service.stop_current_entry(_lunch_break.start)
                     logger.info("Stopped time entry (%s), at %s",
                                 time_entry_stop.id,
                                 time_entry_stop.start.to_datetime_string())
 
-                    time_entry_start = _toggl_handler.start_entry(
+                    time_entry_start = _service.start_entry(
                         description="Working",
-                        start_time=_lunch_break.end,
+                        start=_lunch_break.end,
                     )
                     logger.info("Started time entry (%s), at %s",
                                 time_entry_start.id,
@@ -385,7 +384,7 @@ def check_for_lunch_break_when_unlocking() -> None:
                 logger.debug("lunch_break: break already registered today, skipping")
                 return
 
-            current_entry = toggl_handler.get_current_entry()
+            current_entry = service.current_entry()
             if (pendulum.now() - current_entry.start).in_seconds() < 60:
                 logger.debug("lunch_break: current entry started <60s ago, skipping")
                 return

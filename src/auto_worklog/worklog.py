@@ -31,6 +31,7 @@ class WorkEntry:
     description: str = ""
     project: str | None = None
     tags: tuple[str, ...] = ()
+    id: str | None = None  # the service's own id (a string, whatever the service uses)
 
 
 @dataclass(frozen=True)

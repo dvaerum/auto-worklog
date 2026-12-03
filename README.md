@@ -77,6 +77,13 @@ document and registers it in BIT, so a hook of `["bit", "sync", "--data", "{{jso
 passed as an argument) is all the integration there is.
 See [docs/hooks.md](docs/hooks.md) for the config, the event formats and the rules.
 
+## Time services
+
+Everything that talks to a time-tracking service (the timer, the day's entries, the projects) goes
+through one small interface, so Toggl, solidtime or Kimai can be used, and several at once: the
+first is read from, every one is written to. See [docs/services.md](docs/services.md) for how
+that works and how to add a service.
+
 ## License
 
 MIT
