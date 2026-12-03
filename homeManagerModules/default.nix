@@ -206,10 +206,9 @@ in
       example = "05:00";
       description = ''
         Send last week and this week (Monday of last week up to today) as one `day_summary`,
-        every day at this time (HH:MM) and on every unlock. A lock then sends only today and
-        the day before. A computer that was asleep at that time skips the run (the next unlock
-        sends the same summary). Null keeps the older rule: today and the last working day
-        after every lock.
+        every day at this time (HH:MM) and on every unlock, in addition to what is sent after
+        every lock and on the first unlock (today and the last working day). A computer that
+        was asleep at that time skips the run (the next unlock sends the same summary).
       '';
     };
 

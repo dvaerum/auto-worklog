@@ -60,7 +60,7 @@ A command can take it in whichever way suits it:
 |---|---|---|
 | `screen_locked` | `state`, `at` | on every lock |
 | `screen_unlocked` | `state`, `at` | on every unlock |
-| `day_summary` | `days` (below) | after every lock, for today **and** the last working day; and on the first unlock of the day for the last working day (with `week_summary`, see below, it is different) |
+| `day_summary` | `days` (below) | after every lock, for today **and** the last working day; and on the first unlock of the day for the last working day (`week_summary`, below, adds to this) |
 
 ### `day_summary`
 
@@ -101,14 +101,13 @@ entry. The next lock after it has been stopped sends the right totals.
 {"week_summary": {"at": "05:00"}}
 ```
 
-(`services.auto-worklog.weekSummary.at = "05:00";` in the Home Manager module.) With this set,
-the rules above change to:
+(`services.auto-worklog.weekSummary.at = "05:00";` in the Home Manager module.) Everything above
+stays as it is, and this is added:
 
-| When | What is sent |
+| When | What is also sent |
 |---|---|
 | every day at the given time | one `day_summary` with every day from Monday of last week up to today |
 | every unlock | the same |
-| every lock | today and the calendar day before, one summary each |
 
 A computer that is asleep or off at the given time skips that run (it does not catch up later
 in the day; the next unlock sends the same summary anyway). The consumer must be idempotent

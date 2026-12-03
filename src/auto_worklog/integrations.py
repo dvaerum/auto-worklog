@@ -8,10 +8,9 @@ The decisions live here, the mechanics in :mod:`hooks` and the arithmetic in
   working day (the day of the last lock before today, so weekends are covered);
 * every other unlock only emits ``screen_unlocked``.
 
-With ``week_summary`` configured it is this instead: a lock sends today and the calendar day
-before, every unlock and a daily run at a set time send last week and this week in one document
-(Monday of last week up to today), so a correction made anywhere in those weeks reaches the
-consumer without anyone asking.
+With ``week_summary`` configured all of that stays, and last week and this week are sent as well,
+in one document (Monday of last week up to today), at a set time every day and on every unlock,
+so a correction made anywhere in those weeks reaches the consumer without anyone asking.
 
 A summary is cheap to repeat because whatever consumes it is expected to be idempotent
 (``bit sync`` is), so it is sent after each lock instead of trying to guess when the day
@@ -60,10 +59,6 @@ class Integrations:
     def on_screen_locked(self) -> None:
         at = self._now()
         self._runner.emit("screen_locked", {"state": "locked", "at": at.isoformat()})
-        if self._week_summary:
-            self._request_summary(at.date())
-            self._request_summary(at.date() - pendulum.duration(days=1))
-            return
         # The last working day is re-sent too: if its timer was fixed after the first unlock,
         # this is what carries the corrected total to the consumer (which is idempotent).
         last = self._tracker.last_lock_before_today() if self._runner.wants("day_summary") else None
@@ -74,14 +69,12 @@ class Integrations:
     def on_screen_unlocked(self) -> None:
         at = self._now()
         self._runner.emit("screen_unlocked", {"state": "unlocked", "at": at.isoformat()})
+        if self._tracker.unlocks_today() == 1:
+            last = self._tracker.last_lock_before_today()
+            if last is not None:
+                self._request_summary(last)
         if self._week_summary:
             self.on_week_summary_due()
-            return
-        if self._tracker.unlocks_today() != 1:
-            return
-        last = self._tracker.last_lock_before_today()
-        if last is not None:
-            self._request_summary(last)
 
     def on_week_summary_due(self) -> None:
         """Last week and this week, as one summary (the daily run and every unlock)."""

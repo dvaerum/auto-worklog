@@ -216,22 +216,31 @@ def test_a_week_summary_is_one_document_with_every_day(tmp_path):
     assert only["days"][-1]["complete"] is False and only["days"][0]["complete"] is True
 
 
-def test_every_unlock_sends_the_weeks_when_week_summary_is_on(tmp_path):
+def test_every_unlock_also_sends_the_weeks_and_the_first_one_still_sends_the_last_working_day(tmp_path):
+    integrations, runner, out, _ = make(tmp_path, week_summary=True, tracker=FakeTracker(unlocks_today=1))
+    integrations.on_screen_unlocked()
+    runner.run_pending()
+    sent = runs(out)
+    assert [r["event"] for r in sent] == ["screen_unlocked", "day_summary", "day_summary"]
+    assert sorted(len(r["days"]) for r in sent[1:]) == [1, 10]  # the last working day, and the two weeks
+    [last_working] = [r for r in sent[1:] if len(r["days"]) == 1]
+    assert last_working["days"][0]["date"] == "2026-11-24"
+
+
+def test_a_later_unlock_sends_the_weeks_only(tmp_path):
     integrations, runner, out, _ = make(tmp_path, week_summary=True, tracker=FakeTracker(unlocks_today=3))
     integrations.on_screen_unlocked()
     runner.run_pending()
-    events = [(r["event"], len(r.get("days", []))) for r in runs(out)]
-    assert events == [("screen_unlocked", 0), ("day_summary", 10)]
+    assert [(r["event"], len(r.get("days", []))) for r in runs(out)] == [("screen_unlocked", 0), ("day_summary", 10)]
 
 
-def test_a_lock_sends_only_today_and_the_day_before_when_week_summary_is_on(tmp_path):
-    # the calendar day before, not the last working day: the weeks run covers the rest
+def test_a_lock_sends_today_and_the_last_working_day_as_before_with_week_summary_on(tmp_path):
     integrations, runner, out, _ = make(tmp_path, week_summary=True, tracker=FakeTracker(last_lock_day=pendulum.date(2026, 11, 20)))
     integrations.on_screen_locked()
     runner.run_pending()
     sent = runs(out)
     assert [r["event"] for r in sent] == ["screen_locked", "day_summary", "day_summary"]
-    assert sorted(r["days"][0]["date"] for r in sent[1:]) == ["2026-11-24", "2026-11-25"]
+    assert sorted(r["days"][0]["date"] for r in sent[1:]) == ["2026-11-20", "2026-11-25"]  # not "yesterday"
 
 
 def test_without_week_summary_the_old_rules_still_apply(tmp_path):
