@@ -109,6 +109,11 @@ def test_a_second_sync_changes_nothing():
     assert not (again.created or again.archived or again.unarchived)
 
 
+def test_project_names_are_listed_by_id_for_the_entries_that_name_a_project_only_by_id():
+    api = FakeToggl([{"id": 5, "name": "10 (Alpha)", "active": True}, {"id": 6, "name": "20 (Beta)", "active": False}])
+    assert TogglProjects(api.request).names_by_id() == {5: "10 (Alpha)", 6: "20 (Beta)"}
+
+
 def test_toggl_projects_are_read_including_archived_ones():
     api = FakeToggl([])
     TogglProjects(api.request).existing()

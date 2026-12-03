@@ -128,6 +128,11 @@ class TogglProjects:
         self._ids = {p["name"]: p["id"] for p in found}
         return {p["name"]: bool(p.get("active", True)) for p in found}
 
+    def names_by_id(self) -> dict[int, str]:
+        """id -> name, archived projects included: what an entry's project id is looked up in."""
+        found = self._request("GET", self._projects_path() + "?active=both&per_page=500") or []
+        return {p["id"]: p["name"] for p in found}
+
     def create(self, name: str) -> None:
         self._request("POST", self._projects_path(), {"name": name, "active": True})
 

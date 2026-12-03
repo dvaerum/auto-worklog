@@ -1,4 +1,5 @@
 import functools
+import time
 import logging
 import unittest
 from enum import Enum
@@ -149,23 +150,48 @@ class _TogglHandler:
             raise  # the decorator turns these into TogglUnavailableError
         except Exception as err:  # noqa: BLE001 - re-raised with the step named
             raise TogglLookupError(f"listing the time entries of {day.isoformat()}: {err}") from err
-        return [self._work_entry(entry) for entry in found]
+        names: Optional[dict[int, str]] = None
+        refreshed = False
+        work_entries = []
+        for entry in found:
+            project_id = entry.__dict__.get("project_id")  # where toggl-cli keeps it; None for "no project"
+            project = None
+            if project_id is not None:
+                if names is None:
+                    names = self._project_names()
+                if project_id not in names and not refreshed:
+                    names, refreshed = self._project_names(refresh=True), True  # a project made since the list was read
+                project = names.get(project_id)
+            work_entries.append(self._work_entry(entry, project))
+        return work_entries
 
-    @staticmethod
-    def _work_entry(entry) -> WorkEntry:
-        # Reading `.project` is a request of its own (toggl-cli fetches the project lazily), so it
-        # is named when it fails. An entry without a project RAISES AttributeError when it is read
-        # (toggl-cli's mapping field has no default), so a plain `if entry.project` would crash on
-        # every "Working" entry auto-worklog creates itself.
+    _PROJECT_NAMES_TTL = 600.0
+
+    def _project_names(self, refresh: bool = False) -> dict[int, str]:
+        """The workspace's projects, id -> name, read as one list and kept for a few minutes.
+
+        An entry's ``.project`` is a request of its own (``GET /projects/<id>``) and Toggl answered
+        it with 402 "Premium" while the project *list* (the request the project sync makes)
+        worked, so names are looked up here instead."""
+        cached = getattr(self, "_project_cache", None)
+        if not refresh and cached is not None and time.monotonic() - cached[0] < self._PROJECT_NAMES_TTL:
+            return cached[1]
         try:
-            project = getattr(getattr(entry, "project", None), "name", None)
+            names = self._fetch_project_names()
         except _NETWORK_ERRORS:
             raise
-        except Exception as err:  # noqa: BLE001 - re-raised with the entry named
-            started = entry.start.format("YYYY-MM-DD HH:mm") if getattr(entry, "start", None) else "?"
-            raise TogglLookupError(
-                f"reading the project of the entry {getattr(entry, 'description', '') or '(no description)'!r} started {started}: {err}"
-            ) from err
+        except Exception as err:  # noqa: BLE001 - re-raised with the step named
+            raise TogglLookupError(f"listing the Toggl projects: {err}") from err
+        self._project_cache = (time.monotonic(), names)
+        return names
+
+    def _fetch_project_names(self) -> dict[int, str]:
+        from .projects import TogglProjects, token_request
+
+        return TogglProjects(token_request(self.get_token())).names_by_id()
+
+    @staticmethod
+    def _work_entry(entry, project: Optional[str]) -> WorkEntry:
         return WorkEntry(
             start=entry.start,
             stop=entry.stop,
