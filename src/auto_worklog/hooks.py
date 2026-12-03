@@ -183,7 +183,9 @@ class HookRunner:
             payload = data() if callable(data) else data
         except Exception as err:  # noqa: BLE001 - a producer failing (Toggl unreachable, ...) must
             # not kill the worker: the event is dropped and the next one gets a fresh try.
-            logger.warning("the data for the %s hook could not be produced: %s", event, err)
+            # The type and the traceback say which call failed; the message alone (Toggl's own
+            # words) did not, and was all there was to go on.
+            logger.warning("the data for the %s hook could not be produced: %s: %s", event, type(err).__name__, err, exc_info=True)
             return
         if payload is None:
             logger.debug("the %s hook has nothing to send", event)

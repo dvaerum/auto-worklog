@@ -29,6 +29,11 @@ class TogglUnavailableError(Exception):
     """
 
 
+class TogglLookupError(Exception):
+    """Toggl answered, but not with what a lookup needed; the message says which request it was
+    (the entry list of a day, or the project of one entry) and carries Toggl's own words."""
+
+
 class TokenStatus(Enum):
     VALID = "valid"
     INVALID = "invalid"  # Toggl answered 401/403: the user has to act
@@ -138,20 +143,36 @@ class _TogglHandler:
             return None
         day_start = pendulum.datetime(day.year, day.month, day.day, tz=pendulum.now().timezone)
         # start a day early: an entry that began the evening before may run into this day
-        found = api.TimeEntry.objects.filter(start=day_start.subtract(days=1), stop=day_start.add(days=1))
-        # An entry without a project RAISES AttributeError when `.project` is read (toggl-cli's
-        # mapping field has no default), so a plain `if entry.project` would crash on every
-        # "Working" entry auto-worklog creates itself.
-        return [
-            WorkEntry(
-                start=entry.start,
-                stop=entry.stop,
-                description=entry.description or "",
-                project=getattr(getattr(entry, "project", None), "name", None),
-                tags=tuple(sorted(entry.tags or ())),
-            )
-            for entry in found
-        ]
+        try:
+            found = list(api.TimeEntry.objects.filter(start=day_start.subtract(days=1), stop=day_start.add(days=1)))
+        except _NETWORK_ERRORS:
+            raise  # the decorator turns these into TogglUnavailableError
+        except Exception as err:  # noqa: BLE001 - re-raised with the step named
+            raise TogglLookupError(f"listing the time entries of {day.isoformat()}: {err}") from err
+        return [self._work_entry(entry) for entry in found]
+
+    @staticmethod
+    def _work_entry(entry) -> WorkEntry:
+        # Reading `.project` is a request of its own (toggl-cli fetches the project lazily), so it
+        # is named when it fails. An entry without a project RAISES AttributeError when it is read
+        # (toggl-cli's mapping field has no default), so a plain `if entry.project` would crash on
+        # every "Working" entry auto-worklog creates itself.
+        try:
+            project = getattr(getattr(entry, "project", None), "name", None)
+        except _NETWORK_ERRORS:
+            raise
+        except Exception as err:  # noqa: BLE001 - re-raised with the entry named
+            started = entry.start.format("YYYY-MM-DD HH:mm") if getattr(entry, "start", None) else "?"
+            raise TogglLookupError(
+                f"reading the project of the entry {getattr(entry, 'description', '') or '(no description)'!r} started {started}: {err}"
+            ) from err
+        return WorkEntry(
+            start=entry.start,
+            stop=entry.stop,
+            description=entry.description or "",
+            project=project,
+            tags=tuple(sorted(entry.tags or ())),
+        )
 
     def get_entries_started_today(self) -> List[api.TimeEntry]:
         today = pendulum.now()

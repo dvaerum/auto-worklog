@@ -250,3 +250,19 @@ def test_placeholders_are_checked_per_event():
     for bad in (["x", "{{nope}}"], ["x", "{{state}}"], ["x", "{{json.keys}}"], ["x", "{{ }}"], ["x", "{{0}}"]):
         with pytest.raises(ValueError):
             check_placeholders("day_summary", bad)
+
+
+def test_a_payload_that_could_not_be_produced_is_logged_with_its_kind_and_a_traceback(caplog):
+    class Refused(Exception):
+        pass
+
+    def producer():
+        raise Refused("Toggl said no")
+
+    runner = HookRunner(HookConfig(commands={"day_summary": [["true"]]}), host="h", start_thread=False)
+    runner.emit("day_summary", producer)
+    with caplog.at_level(logging.DEBUG):
+        runner.run_pending()
+    warning = next(r for r in caplog.records if "could not be produced" in r.getMessage())
+    assert "Refused" in warning.getMessage() and "Toggl said no" in warning.getMessage()
+    assert warning.exc_info is not None  # the traceback goes with it, so the failing call can be read off

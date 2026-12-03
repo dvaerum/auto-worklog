@@ -5,6 +5,7 @@ called exit(1) without logging anything.  systemd restarted the service every
 ~20 s for 14 hours (2,334 restarts).
 """
 
+import pendulum
 import requests
 import pytest
 from toggl import api
@@ -175,5 +176,48 @@ def test_work_entries_while_unreachable_raise_unavailable(monkeypatch):
         raise requests.exceptions.ConnectionError("no dns")
 
     monkeypatch.setattr(api.TimeEntry.objects, "filter", boom)
+    with pytest.raises(TogglUnavailableError):
+        TogglHandler(token="t").get_work_entries(pendulum.date(2026, 11, 25))
+
+
+# -- when Toggl refuses, the log must say which request it was ----------------------------------
+class _ProjectRefused:
+    """An entry whose project Toggl will not give (the lookup is a lazy request of its own)."""
+
+    start = pendulum.datetime(2026, 11, 25, 8, 0, tz="Europe/Copenhagen")
+    stop = start.add(hours=1)
+    description = "Working"
+    tags = None
+
+    @property
+    def project(self):
+        raise RuntimeError("Request tried to utilized Premium functionality on workspace which is not Premium!")
+
+
+def test_a_refused_entry_list_names_the_day_and_that_it_was_the_list(monkeypatch):
+    def refuse(**_):
+        raise RuntimeError("Request tried to utilized Premium functionality on workspace which is not Premium!")
+
+    monkeypatch.setattr(api.TimeEntry.objects, "filter", refuse)
+    with pytest.raises(toggl_handler.TogglLookupError) as caught:
+        TogglHandler(token="t").get_work_entries(pendulum.date(2026, 11, 25))
+    message = str(caught.value)
+    assert "listing the time entries" in message and "2026-11-25" in message and "Premium" in message
+    assert isinstance(caught.value.__cause__, RuntimeError)  # the original error stays attached for the traceback
+
+
+def test_a_refused_project_lookup_names_the_entry_and_that_it_was_the_project(monkeypatch):
+    monkeypatch.setattr(api.TimeEntry.objects, "filter", lambda **_: [_ProjectRefused()])
+    with pytest.raises(toggl_handler.TogglLookupError) as caught:
+        TogglHandler(token="t").get_work_entries(pendulum.date(2026, 11, 25))
+    message = str(caught.value)
+    assert "project" in message and "Working" in message and "2026-11-25 08:00" in message and "Premium" in message
+
+
+def test_a_network_failure_is_still_toggl_unavailable_not_a_lookup_error(monkeypatch):
+    def down(**_):
+        raise requests.exceptions.ConnectionError("no route")
+
+    monkeypatch.setattr(api.TimeEntry.objects, "filter", down)
     with pytest.raises(TogglUnavailableError):
         TogglHandler(token="t").get_work_entries(pendulum.date(2026, 11, 25))
