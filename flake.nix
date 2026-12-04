@@ -2,7 +2,8 @@
   description = "Auto Worklog - Automatic work time tracking with screen lock detection";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    # nixos-26.11 until it has togglcli, then back to nixos-unstable (see the togglcli-workaround check)
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     flake-utils.url = "github:numtide/flake-utils";
   };
 
@@ -48,7 +49,7 @@
             pkgs.runCommand "togglcli-workaround" { } "touch $out"
           else
             pkgs.runCommand "togglcli-workaround" { } ''
-              echo "nixpkgs has togglcli now: delete 'togglcli' and 'togglcliWorkaroundNeeded' from nix/deps.nix, use ps.togglcli, and delete this check" >&2
+              echo "nixpkgs has togglcli now: (1) in nix/deps.nix delete 'togglcli' and 'togglcliWorkaroundNeeded' and use ps.togglcli, (2) delete this check, (3) point the nixpkgs input in flake.nix back to github:NixOS/nixpkgs/nixos-unstable and run nix flake update nixpkgs" >&2
               exit 1
             '';
 
