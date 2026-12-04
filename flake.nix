@@ -13,7 +13,7 @@
       flake-utils,
       ...
     }:
-    flake-utils.lib.eachDefaultSystem (
+    flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" ] (
       system:
       let
         pkgs = import nixpkgs { inherit system; };
@@ -39,6 +39,7 @@
         apps.default = {
           type = "app";
           program = "${auto-worklog}/bin/auto-worklog";
+          meta.description = auto-worklog.meta.description;
         };
 
         formatter = pkgs.nixpkgs-fmt;
