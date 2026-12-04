@@ -43,7 +43,7 @@ python3Packages.buildPythonApplication {
   nativeInstallCheckInputs = [ pkgs.versionCheckHook ];
   doInstallCheck = true;
 
-  # toggl-cli (or togglcli) is provided via propagatedBuildInputs but the PyPI name
+  # toggl-cli (togglcli) is provided via propagatedBuildInputs but the PyPI name
   # differs from the Nix attribute name
   dontCheckRuntimeDeps = true;
 
