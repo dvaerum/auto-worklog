@@ -388,3 +388,55 @@ def test_projects_asked_for_at_the_same_time_are_listed_once():
     [t.start() for t in threads]
     [t.join() for t in threads]
     assert len(listed) == 1 and found == [{7: "Alpha"}] * 3
+
+
+def _premium():
+    return toggl_exceptions.TogglPremiumException("Request tried to utilized Premium functionality on workspace which is not Premium!")
+
+
+def test_a_402_when_reading_the_running_entry_is_a_plan_refusal_not_a_raw_exception(monkeypatch):
+    from auto_worklog.toggl_rest import PlanRefusalError
+
+    def refused():
+        raise _premium()
+
+    monkeypatch.setattr(api.TimeEntry.objects, "current", refused)
+    with pytest.raises(PlanRefusalError):
+        TogglService("t").current_entry()
+
+
+def test_a_402_when_stopping_is_a_plan_refusal_even_while_looking_up_the_running_entry(monkeypatch):
+    from auto_worklog.toggl_rest import PlanRefusalError
+
+    def refused():
+        raise _premium()
+
+    monkeypatch.setattr(api.TimeEntry.objects, "current", refused)
+    with pytest.raises(PlanRefusalError):
+        TogglService("t").stop_current_entry()
+
+
+def test_a_402_when_setting_a_stop_is_a_plan_refusal(monkeypatch):
+    from auto_worklog.toggl_rest import PlanRefusalError
+
+    def refused(_id):
+        raise _premium()
+
+    monkeypatch.setattr(api.TimeEntry.objects, "get", refused)
+    with pytest.raises(PlanRefusalError):
+        TogglService("t").set_stop(WorkEntry(start=pendulum.now(), stop=None, id="5"), pendulum.now())
+
+
+def test_a_402_when_saving_a_stop_is_a_plan_refusal_too(monkeypatch):
+    from auto_worklog.toggl_rest import PlanRefusalError
+
+    class Raw:
+        id = 5
+        start = pendulum.now()
+
+        def save(self):
+            raise _premium()
+
+    monkeypatch.setattr(api.TimeEntry.objects, "get", lambda _id: Raw())
+    with pytest.raises(PlanRefusalError):
+        TogglService("t").set_stop(WorkEntry(start=pendulum.now(), stop=None, id="5"), pendulum.now())

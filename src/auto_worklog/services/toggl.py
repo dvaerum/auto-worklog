@@ -49,17 +49,23 @@ _TRIES = 5  # server errors on a start or a stop: tried this many times, 5 s apa
 _PAUSE = 5
 
 
+def _timer_call(call):
+    """One toggl-cli timer call. toggl-cli words every 402 as "Premium functionality" and does not pass
+    the headers on, so the timer's 402 cannot be told from a plan refusal: it is treated as one, and
+    every timer call (lookups included) says so the same way."""
+    try:
+        return call()
+    except exceptions.TogglPremiumException as err:
+        raise PlanRefusalError(str(err)) from err
+
+
 def _with_retries(what: str, call):
     """Run a toggl-cli timer call, trying again after server errors a few times (not forever: the
     caller is the lock/unlock handler), and naming a 402 for what it is."""
     last = None
     for attempt in range(_TRIES):
         try:
-            return call()
-        except exceptions.TogglPremiumException as err:
-            # toggl-cli words every 402 as "Premium functionality" and does not pass the headers on, so
-            # the timer's 402 cannot be told from a plan refusal: it is treated as one.
-            raise PlanRefusalError(str(err)) from err
+            return _timer_call(call)
         except exceptions.TogglServerException as err:
             last = err
             logger.error("Toggl (%s) - server error, try %d of %d: %s", what, attempt + 1, _TRIES, err)
@@ -124,7 +130,7 @@ class TogglService:
 
     @_unavailable_when_offline
     def current_entry(self) -> Optional[WorkEntry]:
-        raw = api.TimeEntry.objects.current()
+        raw = _timer_call(api.TimeEntry.objects.current)
         logger.debug("current_entry: fetched from API, entry=%s", raw.id if raw else None)
         return _entry(raw) if raw is not None else None
 
@@ -143,7 +149,7 @@ class TogglService:
     @_unavailable_when_offline
     def stop_current_entry(self, stop: Optional[pendulum.DateTime] = None) -> WorkEntry:
         stop = stop or pendulum.now()
-        raw = api.TimeEntry.objects.current()
+        raw = _timer_call(api.TimeEntry.objects.current)
         if raw is None:
             raise LookupError("no Toggl entry is running")
         logger.debug("stop_current_entry: entry=%s, stop=%s", raw.id, stop.to_datetime_string())
@@ -165,9 +171,9 @@ class TogglService:
 
     @_unavailable_when_offline
     def set_stop(self, entry: WorkEntry, stop: pendulum.DateTime) -> WorkEntry:
-        raw = api.TimeEntry.objects.get(int(entry.id))
+        raw = _timer_call(lambda: api.TimeEntry.objects.get(int(entry.id)))
         raw.stop = stop
-        raw.save()
+        _timer_call(raw.save)
         return _entry(raw)
 
     def catalogs(self) -> Sequence[tuple[str, ProjectCatalog]]:
