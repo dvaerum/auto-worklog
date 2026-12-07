@@ -158,6 +158,43 @@ def test_a_hold_for_a_low_quota_says_so_and_does_not_claim_toggl_sent_a_429():
     assert caught.value.retry_after is not None
 
 
+def test_every_request_logs_the_quota_the_reply_reports(caplog):
+    import logging
+
+    toggl, _, _ = api([Reply(200, {"a": 1}, quota(25, 900))])
+    with caplog.at_level(logging.DEBUG, logger="auto_worklog.toggl_rest"):
+        toggl.request("GET", "/me/time_entries")
+    [line] = [r.getMessage() for r in caplog.records if r.name == "auto_worklog.toggl_rest"]
+    assert "GET /me/time_entries" in line and "200" in line and "25 left" in line and "900" in line, line
+
+
+def test_a_reply_without_quota_headers_logs_that_the_count_is_unknown(caplog):
+    import logging
+
+    toggl, _, _ = api([Reply(200, {"a": 1})])
+    with caplog.at_level(logging.DEBUG, logger="auto_worklog.toggl_rest"):
+        toggl.request("GET", "/me/time_entries")
+    [line] = [r.getMessage() for r in caplog.records if r.name == "auto_worklog.toggl_rest"]
+    assert "quota unknown" in line, line
+
+
+def test_the_me_quota_check_logs_what_it_found_and_what_the_reply_said_was_left(caplog):
+    import logging
+
+    toggl, _, _ = api(
+        [
+            Reply(200, {"a": 1}, quota(5, 900)),
+            Reply(200, [{"organization_id": None, "remaining": 3}], quota(4, 880)),
+        ]
+    )
+    toggl.request("GET", "/x")
+    with caplog.at_level(logging.DEBUG, logger="auto_worklog.toggl_rest"), pytest.raises(RateLimitError):
+        toggl.request("GET", "/y")
+    lines = [r.getMessage() for r in caplog.records if r.name == "auto_worklog.toggl_rest"]
+    check = [line for line in lines if "/me/quota" in line]
+    assert check and "3 left" in check[0] and "4 left" in check[0], lines
+
+
 def test_a_429_with_retry_after_is_deferred_not_slept_on(monkeypatch):
     """Toggl's rate limit (429) says how long to wait in Retry-After. The caller must get that
     number back to defer the send; sleeping here would hold up the unlock handler."""

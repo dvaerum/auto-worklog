@@ -10,6 +10,7 @@ has reset: every request after the limit would only be counted again.
 
 from __future__ import annotations
 
+import logging
 import random
 import threading
 import time
@@ -18,6 +19,16 @@ from typing import Any, Callable, Optional
 import requests
 
 API = "https://api.track.toggl.com/api/v9"
+
+logger = logging.getLogger(__name__)
+
+
+def _quota_text(headers: Any) -> str:
+    """What a reply says about the hourly quota, for the log: the only place the count is visible."""
+    remaining, resets = headers.get("X-Toggl-Quota-Remaining"), headers.get("X-Toggl-Quota-Resets-In")
+    if remaining is None or resets is None:
+        return "quota unknown"
+    return f"{remaining} left, window resets in {resets} s"
 
 
 class TogglQuotaError(Exception):
@@ -160,6 +171,8 @@ class TogglApi:
             return
         mine = [row["remaining"] for row in rows if row.get("organization_id") is None] or [row["remaining"] for row in rows]
         remaining = min(mine)
+        # The reply to this check carries the count too: comparing the two shows whether the check itself costs a request.
+        logger.debug("Toggl GET /me/quota: %s left (reserve %s); the reply itself says %s", remaining, self._reserve, _quota_text(response.headers))
         self._guard.set_remaining(remaining)
         if remaining <= self._reserve:
             raise RateLimitError(QuotaGuard.RATE_CAP * random.uniform(0.9, 1.1), left=remaining)
@@ -177,6 +190,7 @@ class TogglApi:
             method, API + path, json=body, params=params, auth=(self._token, "api_token"), timeout=self._timeout
         )
         self._guard.observe(response.headers)
+        logger.debug("Toggl %s %s: %s, %s", method, path, response.status_code, _quota_text(response.headers))
         if response.status_code == 402:
             resets = response.headers.get("X-Toggl-Quota-Resets-In")
             if resets is not None and str(resets).isdigit():
