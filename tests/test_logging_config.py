@@ -154,3 +154,38 @@ def test_with_nothing_set_the_level_is_info_by_default():
     from auto_worklog.logging_config import resolve_log_level
 
     assert resolve_log_level(flag=None, env=None, configured=None) == ("INFO", "default")
+
+
+def test_an_expected_failure_is_one_warning_line_with_no_traceback(caplog):
+    import logging
+
+    from auto_worklog.logging_config import log_failure
+
+    class Limit(Exception):
+        expected = True
+
+    log = logging.getLogger("test.failure")
+    with caplog.at_level(logging.DEBUG, logger="test.failure"):
+        log_failure(log, "Trigger unlock skipped", Limit("hourly limit"))
+
+    [record] = [r for r in caplog.records if r.name == "test.failure"]
+    assert record.levelno == logging.WARNING and record.exc_info is None
+    assert record.getMessage() == "Trigger unlock skipped: hourly limit"
+
+
+def test_a_bug_is_one_error_line_with_host_and_type_and_the_traceback_at_debug(caplog):
+    import logging
+    import socket
+
+    from auto_worklog.logging_config import log_failure
+
+    log = logging.getLogger("test.failure")
+    with caplog.at_level(logging.DEBUG, logger="test.failure"):
+        log_failure(log, "Error in unlock trigger", RuntimeError("bug"))
+
+    errors = [r for r in caplog.records if r.name == "test.failure" and r.levelno == logging.ERROR]
+    assert len(errors) == 1 and errors[0].exc_info is None
+    message = errors[0].getMessage()
+    assert socket.gethostname() in message and "RuntimeError: bug" in message
+    [debug] = [r for r in caplog.records if r.name == "test.failure" and r.levelno == logging.DEBUG and r.exc_info]
+    assert debug.exc_info[0] is RuntimeError

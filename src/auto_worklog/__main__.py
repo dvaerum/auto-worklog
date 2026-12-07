@@ -1,7 +1,6 @@
 import json
 import logging
 import signal
-import socket
 import sys
 from argparse import ArgumentParser
 from os import environ
@@ -16,7 +15,7 @@ from auto_worklog.integrations import TrackerAdapter, build_integrations, parse_
 from auto_worklog.projects import ProjectSyncScheduler, run_project_sync
 from auto_worklog.schedule import DailyTimer
 
-from auto_worklog.logging_config import LOG_LEVELS, resolve_log_level, setup_logging
+from auto_worklog.logging_config import LOG_LEVELS, log_failure, resolve_log_level, setup_logging
 from auto_worklog.worklog import MappingConfig, summarize_day
 from auto_worklog.lock_screen_notifier import LockScreenNotifier
 from auto_worklog.notification import Notifications
@@ -84,12 +83,7 @@ def run_trigger(name: str, trigger) -> None:
         logger.error("Trigger %s refused by Toggl, not retried: %s", name, err)
         _notify_plan_refusal(name, err)
     except Exception as err:
-        if getattr(err, "expected", False):
-            # A limit (Toggl's hourly one), not a bug: one line says it.
-            logger.warning("Trigger %s skipped: %s", name, err)
-        else:
-            logger.error("Error in %s trigger on %s: %s: %s", name, socket.gethostname(), type(err).__name__, err)
-            logger.debug("Traceback for the %s trigger failure", name, exc_info=True)
+        log_failure(logger, f"Error in {name} trigger", err)
 
 
 def _resolve_token(args) -> str | None:

@@ -40,6 +40,7 @@ from datetime import datetime
 from typing import Any, Callable, Union
 
 from .commandrun import run_command
+from .logging_config import log_failure
 
 logger = logging.getLogger(__name__)
 
@@ -243,13 +244,9 @@ class HookRunner:
             # not kill the worker: the event is dropped and the next one gets a fresh try.
             # The type and the traceback say which call failed; the message alone (Toggl's own
             # words) did not, and was all there was to go on.
-            # An expected failure (Toggl's hourly limit) is one line: it is a limit, not a bug to trace.
             retry = getattr(err, "retry_after", None)
             again = f"; trying again in about {max(1, round(retry / 60))} minutes" if retry else ""
-            logger.warning(
-                "the data for the %s hook could not be produced: %s: %s%s", event, type(err).__name__, err, again,
-                exc_info=not getattr(err, "expected", False),
-            )
+            log_failure(logger, f"the data for the {event} hook could not be produced", err, again)
             return retry
         if payload is None:
             logger.debug("the %s hook has nothing to send", event)

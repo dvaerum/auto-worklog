@@ -77,6 +77,16 @@ def _running_under_systemd() -> bool:
     return "JOURNAL_STREAM" in os.environ
 
 
+def log_failure(log: logging.Logger, what: str, err: BaseException, suffix: str = "") -> None:
+    """One line for an expected failure (a known limit), and one ERROR line plus the traceback at
+    DEBUG for a bug. Every trigger and hook logs failures through here, so the journal reads alike."""
+    if getattr(err, "expected", False):
+        log.warning("%s: %s%s", what, err, suffix)
+    else:
+        log.error("%s on %s: %s: %s%s", what, socket.gethostname(), type(err).__name__, err, suffix)
+        log.debug("Traceback for: %s", what, exc_info=err)
+
+
 def resolve_log_level(flag: str | None, env: str | None, configured: str | None) -> tuple[str, str]:
     """The console level and where it came from: the flag, then the env var, then the config file."""
     for value, source in ((flag, "flag"), (env, "environment"), (configured, "config file")):
