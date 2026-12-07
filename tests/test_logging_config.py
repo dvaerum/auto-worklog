@@ -130,3 +130,27 @@ def test_noisy_libraries_stay_quiet_even_at_debug(monkeypatch):
     assert logging.getLogger("urllib3").getEffectiveLevel() == logging.WARNING
     assert logging.getLogger("toggl").getEffectiveLevel() == logging.WARNING
     assert logging.getLogger("auto_worklog").getEffectiveLevel() == logging.DEBUG
+
+
+def test_the_flag_wins_over_the_env_var_and_the_config_file():
+    from auto_worklog.logging_config import resolve_log_level
+
+    assert resolve_log_level(flag="ERROR", env="DEBUG", configured="WARNING") == ("ERROR", "flag")
+
+
+def test_the_env_var_wins_over_the_config_file():
+    from auto_worklog.logging_config import resolve_log_level
+
+    assert resolve_log_level(flag=None, env="DEBUG", configured="WARNING") == ("DEBUG", "environment")
+
+
+def test_the_config_file_wins_over_the_default():
+    from auto_worklog.logging_config import resolve_log_level
+
+    assert resolve_log_level(flag=None, env=None, configured="WARNING") == ("WARNING", "config file")
+
+
+def test_with_nothing_set_the_level_is_info_by_default():
+    from auto_worklog.logging_config import resolve_log_level
+
+    assert resolve_log_level(flag=None, env=None, configured=None) == ("INFO", "default")

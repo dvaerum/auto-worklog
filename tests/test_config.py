@@ -105,3 +105,17 @@ def test_week_summary_takes_a_time_of_day():
 def test_a_bad_week_summary_is_reported(data):
     with pytest.raises(ConfigError, match="week_summary"):
         parse_config(data)
+
+
+def test_log_level_is_read_from_the_config_file():
+    assert parse_config({"log_level": "WARNING"}).log_level == "WARNING"
+
+
+def test_no_log_level_in_the_config_means_none_set():
+    assert parse_config({}).log_level is None
+
+
+def test_an_unknown_log_level_in_the_config_fails_at_startup():
+    with pytest.raises(ConfigError) as caught:
+        parse_config({"log_level": "LOUD"})
+    assert "log_level" in str(caught.value)

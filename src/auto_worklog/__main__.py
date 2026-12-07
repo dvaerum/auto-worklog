@@ -16,7 +16,7 @@ from auto_worklog.integrations import TrackerAdapter, build_integrations, parse_
 from auto_worklog.projects import ProjectSyncScheduler, run_project_sync
 from auto_worklog.schedule import DailyTimer
 
-from auto_worklog.logging_config import setup_logging, LOG_LEVELS
+from auto_worklog.logging_config import LOG_LEVELS, resolve_log_level, setup_logging
 from auto_worklog.worklog import MappingConfig, summarize_day
 from auto_worklog.lock_screen_notifier import LockScreenNotifier
 from auto_worklog.notification import Notifications
@@ -150,10 +150,9 @@ def main():
         "--log-level",
         type=str,
         required=False,
-        default=environ.get("AUTO_WORKLOG_LOG_LEVEL", "INFO"),
+        default=None,
         choices=LOG_LEVELS + ["OFF"],
-        help="Console (stderr) log level; OFF disables "
-        "(or set AUTO_WORKLOG_LOG_LEVEL)",
+        help="Console (stderr) log level; OFF disables. Overrides AUTO_WORKLOG_LOG_LEVEL and the config file",
     )
 
     arg_parser.add_argument(
@@ -219,15 +218,31 @@ def main():
     )
     args = arg_parser.parse_args()
 
+    config: AppConfig | None = None
+    config_error: ConfigError | None = None
+    if args.config:
+        try:
+            config = load_config(args.config)
+        except ConfigError as err:
+            config_error = err  # logged once logging is set up, below
+
+    console_level, level_source = resolve_log_level(
+        args.log_level, environ.get("AUTO_WORKLOG_LOG_LEVEL"), config.log_level if config else None
+    )
     setup_logging(
-        console_level=args.log_level,
+        console_level=console_level,
         log_file=args.log_file,
         file_level=args.log_file_level,
     )
+    logger.info("Log level %s (from the %s)", console_level, level_source)
+
+    if config_error is not None:
+        logger.error("%s", config_error)
+        sys.exit(2)
 
     logger.debug(
         "Startup: console_level=%s, log_file=%s, file_level=%s",
-        args.log_level,
+        console_level,
         args.log_file or "disabled",
         args.log_file_level,
     )
@@ -238,14 +253,6 @@ def main():
         l.set_auto_answer(auto_answer)
     else:
         logger.info("Auto answer: %s", l.AutoAnswer.disabled)
-
-    config: AppConfig | None = None
-    if args.config:
-        try:
-            config = load_config(args.config)
-        except ConfigError as err:
-            logger.error("%s", err)
-            sys.exit(2)
 
     token = _resolve_token(args)
     try:

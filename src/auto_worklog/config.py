@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from auto_worklog.hooks import EVENTS, HookConfig, check_placeholders
+from auto_worklog.logging_config import LOG_LEVELS
 from auto_worklog.projects import ProjectsConfig
 from auto_worklog.schedule import parse_time_of_day
 from auto_worklog.worklog import DEFAULT_IGNORED_DESCRIPTIONS, MappingConfig, Rule
@@ -42,6 +43,7 @@ class AppConfig:
     projects: ProjectsConfig | None = None
     week_summary: WeekSummaryConfig | None = None
     services: tuple[dict, ...] = ()  # the time services to use; the first is the primary
+    log_level: str | None = None  # console level; the flag and the env var override it
 
 
 def _only(data: dict, allowed: set[str], where: str) -> None:
@@ -149,7 +151,10 @@ def _services(data: Any) -> tuple[dict, ...]:
 def parse_config(data: Any) -> AppConfig:
     if not isinstance(data, dict):
         raise ConfigError("the config must be a JSON object")
-    _only(data, {"hooks", "hook_timeout", "summary", "projects", "week_summary", "services"}, "config")
+    _only(data, {"hooks", "hook_timeout", "summary", "projects", "week_summary", "services", "log_level"}, "config")
+    log_level = data.get("log_level")
+    if log_level is not None and log_level not in LOG_LEVELS + ["OFF"]:
+        raise ConfigError(f"log_level must be one of {LOG_LEVELS + ['OFF']}, got {log_level!r}")
     timeout = data.get("hook_timeout", 60)
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
         raise ConfigError(f"hook_timeout must be a positive number of seconds, got {timeout!r}")
@@ -159,6 +164,7 @@ def parse_config(data: Any) -> AppConfig:
         projects=_projects(data["projects"]) if "projects" in data else None,
         week_summary=_week_summary(data["week_summary"]) if "week_summary" in data else None,
         services=_services(data["services"]) if "services" in data else (),
+        log_level=log_level,
     )
 
 

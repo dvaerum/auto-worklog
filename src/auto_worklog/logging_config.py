@@ -77,6 +77,14 @@ def _running_under_systemd() -> bool:
     return "JOURNAL_STREAM" in os.environ
 
 
+def resolve_log_level(flag: str | None, env: str | None, configured: str | None) -> tuple[str, str]:
+    """The console level and where it came from: the flag, then the env var, then the config file."""
+    for value, source in ((flag, "flag"), (env, "environment"), (configured, "config file")):
+        if value is not None:
+            return value, source
+    return "INFO", "default"
+
+
 def _parse_level(level: str) -> int | None:
     """Convert a level name to its numeric value.
 
