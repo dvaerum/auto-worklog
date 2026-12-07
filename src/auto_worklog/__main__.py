@@ -1,6 +1,7 @@
 import json
 import logging
 import signal
+import socket
 import sys
 from argparse import ArgumentParser
 from os import environ
@@ -87,7 +88,8 @@ def run_trigger(name: str, trigger) -> None:
             # A limit (Toggl's hourly one), not a bug: one line says it.
             logger.warning("Trigger %s skipped: %s", name, err)
         else:
-            logger.exception("Error in %s trigger: %s", name, err)
+            logger.error("Error in %s trigger on %s: %s: %s", name, socket.gethostname(), type(err).__name__, err)
+            logger.debug("Traceback for the %s trigger failure", name, exc_info=True)
 
 
 def _resolve_token(args) -> str | None:

@@ -18,16 +18,30 @@ def test_toggl_unavailable_is_a_warning_without_traceback(caplog):
     assert record.exc_info is None
 
 
-def test_unexpected_error_is_logged_with_traceback_and_swallowed(caplog):
+def test_unexpected_error_is_one_error_line_with_host_and_trigger_and_no_traceback(caplog):
+    import socket
+
     def trigger():
         raise RuntimeError("bug")
 
     with caplog.at_level(logging.DEBUG):
         run_trigger("unlock", trigger)  # must not raise
 
-    [record] = [r for r in caplog.records if "unlock" in r.getMessage()]
-    assert record.levelno == logging.ERROR
-    assert record.exc_info is not None
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 1 and errors[0].exc_info is None
+    message = errors[0].getMessage()
+    assert "unlock" in message and socket.gethostname() in message and "RuntimeError" in message
+
+
+def test_unexpected_error_traceback_is_at_debug(caplog):
+    def trigger():
+        raise RuntimeError("bug")
+
+    with caplog.at_level(logging.DEBUG):
+        run_trigger("unlock", trigger)
+
+    [debug] = [r for r in caplog.records if r.levelno == logging.DEBUG and r.exc_info]
+    assert debug.exc_info[0] is RuntimeError
 
 
 def test_successful_trigger_logs_nothing_above_debug(caplog):
