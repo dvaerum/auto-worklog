@@ -21,24 +21,21 @@ API = "https://api.track.toggl.com/api/v9"
 
 
 class TogglQuotaError(Exception):
-    """Toggl answered 402. ``resets_in`` (seconds) is known when Toggl said so: the hourly limit."""
+    """Toggl answered 402 with a reset time: the hourly limit is used up until ``resets_in`` seconds pass."""
 
     expected = True  # logged as one line, not with a traceback: it is a limit, not a bug
 
-    def __init__(self, resets_in: Optional[int], detail: str = "") -> None:
+    def __init__(self, resets_in: int) -> None:
         self.resets_in = resets_in
-        if resets_in is not None:
-            minutes = max(1, round(resets_in / 60))
-            message = f"Toggl's hourly request limit is used up (30 an hour on the Free plan); it resets in about {minutes} minutes"
-        else:
-            message = f"Toggl answered 402 (Payment required: the hourly request limit, or a feature the plan lacks): {detail or 'no details'}"
-        super().__init__(message)
+        minutes = max(1, round(resets_in / 60))
+        super().__init__(
+            f"Toggl's hourly request limit is used up (30 an hour on the Free plan); it resets in about {minutes} minutes"
+        )
 
     @property
-    def retry_after(self) -> Optional[float]:
-        """Seconds until a refused send is worth trying again (a margin past the reset); None when
-        nothing says the limit will end, so it is not retried."""
-        return None if self.resets_in is None else self.resets_in + 5.0
+    def retry_after(self) -> float:
+        """Seconds until a refused send is worth trying again: a margin past the reset."""
+        return self.resets_in + 5.0
 
 
 class PlanRefusalError(Exception):

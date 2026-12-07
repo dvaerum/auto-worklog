@@ -83,7 +83,7 @@ def test_an_expected_failure_such_as_the_hourly_limit_is_one_warning_line_not_a_
     from auto_worklog.toggl_rest import TogglQuotaError
 
     def trigger():
-        raise TogglQuotaError(None, "limit")
+        raise TogglQuotaError(900)
 
     with caplog.at_level(logging.WARNING):
         run_trigger("unlock", trigger)

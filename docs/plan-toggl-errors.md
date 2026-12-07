@@ -13,10 +13,10 @@ cleanup (refactor). Full suite must pass after each cycle.
 |---|------|-------|
 | 1 | Running-timer crash | **Done.** Committed `5f0ce45`, pushed. |
 | 2 | 402 = plan refusal (no reset time), 429 = rate limit, `/me/quota` pre-check | **Done.** 0.8.2 to 0.8.5. |
-| 3 | Error logging (one line + traceback at DEBUG) | **Done.** 0.8.6. (The optional `hooks.py` split is not done.) |
+| 3 | Error logging (one line + traceback at DEBUG) | **Done.** 0.8.6. The optional `hooks.py` split is not done (needs your go-ahead). |
 | 4 | Missed entries since the crash | **Dropped** (not feasible). |
 | 5 | Three lunch-break tests failing | **Done.** Missing `time-machine` (commit `f527c3d`). |
-| 6 | Log level in the config file | **Done.** Python 0.8.7, home-manager 0.8.8 (module not build-verified here). |
+| 6 | Log level in the config file | **Done.** Python 0.8.7, home-manager 0.8.8. Module evaluated with stub options; generated config accepted by `load_config`. The full `home-manager build` is still to run in the config repo. |
 
 ## 1. Running-timer crash (done)
 
