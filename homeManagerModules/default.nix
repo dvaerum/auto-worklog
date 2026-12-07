@@ -29,19 +29,18 @@ let
     enabledAutoAnswers != [ ]
   ) "--auto-answer ${concatStringsSep " " enabledAutoAnswers}";
 
-  logArgs =
-    "--log-level ${cfg.logLevel}"
-    + optionalString (
-      cfg.logFile != null
-    ) " --log-file ${cfg.logFile} --log-file-level ${cfg.logFileLevel}";
+  logArgs = optionalString (
+    cfg.logFile != null
+  ) "--log-file ${cfg.logFile} --log-file-level ${cfg.logFileLevel}";
 
-  # Hooks and the project mapping travel as one JSON file; the service only gets --config
-  # when something is actually configured.
+  # Hooks, the project mapping and the console log level travel as one JSON file, which the
+  # service always gets: the level is set in one place only.
   hookEvents = filterAttrs (_: commands: commands != [ ]) cfg.hooks;
 
   configFile = pkgs.writeText "auto-worklog-config.json" (
     builtins.toJSON (
       {
+        log_level = cfg.logLevel;
         hooks = hookEvents;
         hook_timeout = cfg.hookTimeout;
         summary = {
@@ -72,11 +71,11 @@ let
     )
   );
 
-  hookArgs = optionalString (
-    hookEvents != { } || cfg.projects.command != null
-  ) " --config ${configFile}";
+  hookArgs = " --config ${configFile}";
 
-  execCommand = "${cfg.package}/bin/auto-worklog ${autoAnswerArgs} ${logArgs}${hookArgs}";
+  execCommand = "${cfg.package}/bin/auto-worklog ${autoAnswerArgs}${hookArgs}${
+    optionalString (logArgs != "") " ${logArgs}"
+  }";
 
 in
 {
