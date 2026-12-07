@@ -22,7 +22,7 @@ from toggl import api, utils, exceptions
 
 from ..notification import Notifications
 from ..projects import TogglProjects
-from ..toggl_rest import TogglApi, TogglQuotaError
+from ..toggl_rest import RateLimitError, TogglApi, TogglQuotaError
 from ..worklog import WorkEntry
 from .base import ProjectCatalog, ServiceLookupError, ServiceUnavailableError, TokenStatus
 
@@ -187,7 +187,7 @@ class TogglService:
             found = self._api().request(
                 "GET", "/me/time_entries", params={"start_date": start.isoformat(), "end_date": stop.isoformat()}
             ) or []
-        except (*_NETWORK_ERRORS, TogglQuotaError):
+        except (*_NETWORK_ERRORS, TogglQuotaError, RateLimitError):
             raise  # the decorator turns the network ones into ServiceUnavailableError; the limit says what it is
         except Exception as err:  # noqa: BLE001 - re-raised with the step named
             raise ServiceLookupError(f"listing the time entries of {first.isoformat()} to {last.isoformat()}: {err}") from err
@@ -226,7 +226,7 @@ class TogglService:
             return cached[1]
         try:
             names = self._fetch_project_names()
-        except (*_NETWORK_ERRORS, TogglQuotaError):
+        except (*_NETWORK_ERRORS, TogglQuotaError, RateLimitError):
             raise
         except Exception as err:  # noqa: BLE001 - re-raised with the step named
             raise ServiceLookupError(f"listing the Toggl projects: {err}") from err

@@ -46,6 +46,20 @@ class TogglQuotaError(Exception):
         return None if self.resets_in is None else self.resets_in + 5.0
 
 
+class RateLimitError(Exception):
+    """Toggl answered 429: too many requests too fast. ``retry_after`` (seconds) is what Toggl said
+    to wait, when it said so; the send is deferred for that long, never slept on here."""
+
+    expected = True  # a limit, not a bug: one line in the log
+
+    def __init__(self, retry_after: Optional[float] = None) -> None:
+        self.retry_after = retry_after
+        super().__init__(
+            "Toggl is rate limiting requests (429)"
+            + (f"; it asks for about {round(retry_after)} seconds" if retry_after is not None else "")
+        )
+
+
 class QuotaGuard:
     """What the process knows about Toggl's quota, for every caller: that it is used up, how many
     requests the last reply said were left, and the answer of the (rarely changing) /me lookup."""
@@ -129,6 +143,9 @@ class TogglApi:
                 self._guard.block(int(resets))
                 raise TogglQuotaError(int(resets))
             raise TogglQuotaError(None, str(getattr(response, "text", ""))[:200])
+        if response.status_code == 429:
+            retry = response.headers.get("Retry-After")
+            raise RateLimitError(float(retry) if retry is not None and str(retry).isdigit() else None)
         response.raise_for_status()
         data = response.json()
         if is_me:

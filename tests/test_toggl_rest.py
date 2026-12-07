@@ -3,7 +3,7 @@
 import pytest
 import requests
 
-from auto_worklog.toggl_rest import QuotaGuard, TogglApi, TogglQuotaError
+from auto_worklog.toggl_rest import QuotaGuard, RateLimitError, TogglApi, TogglQuotaError
 
 
 class Reply:
@@ -132,3 +132,17 @@ def test_the_default_workspace_lookup_is_made_once():
     assert toggl.request("GET", "/me") == {"default_workspace_id": 7}
     assert toggl.request("GET", "/me") == {"default_workspace_id": 7}
     assert len(sent) == 1
+
+
+def test_a_429_with_retry_after_is_deferred_not_slept_on(monkeypatch):
+    """Toggl's rate limit (429) says how long to wait in Retry-After. The caller must get that
+    number back to defer the send; sleeping here would hold up the unlock handler."""
+    import auto_worklog.toggl_rest as toggl_rest
+
+    slept = []
+    monkeypatch.setattr(toggl_rest.time, "sleep", lambda s: slept.append(s), raising=False)
+    client, _, _ = api([Reply(429, headers={"Retry-After": "12"})])
+    with pytest.raises(RateLimitError) as err:
+        client.request("GET", "/me/time_entries")
+    assert err.value.retry_after == 12
+    assert slept == []

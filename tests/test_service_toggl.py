@@ -296,6 +296,14 @@ def test_the_hourly_limit_passes_through_as_itself_not_as_a_lookup_error():
             handler_for(broken).entries_between(pendulum.date(2026, 11, 25), pendulum.date(2026, 11, 25))
 
 
+def test_a_rate_limit_passes_through_as_itself_not_as_a_lookup_error():
+    from auto_worklog.toggl_rest import RateLimitError
+
+    for broken in (FakeApi(RateLimitError(30), []), FakeApi([entry_json(project_id=7)], RateLimitError(30))):
+        with pytest.raises(RateLimitError):
+            handler_for(broken).entries_between(pendulum.date(2026, 11, 25), pendulum.date(2026, 11, 25))
+
+
 def test_work_entries_while_unreachable_raise_unavailable():
     fake = FakeApi(requests.exceptions.ConnectionError("no dns"), [])
     with pytest.raises(ServiceUnavailableError):
