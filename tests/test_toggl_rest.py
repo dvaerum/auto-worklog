@@ -116,14 +116,14 @@ def test_low_quota_is_confirmed_with_me_quota_and_the_send_goes_when_above_the_r
     assert len(sent) == 3 and sent[1][1].endswith("/me/quota")
 
 
-def test_low_quota_with_nothing_above_the_reserve_defers_about_4_minutes_and_sends_nothing_else():
+def test_low_quota_with_nothing_above_the_reserve_holds_until_the_window_resets_and_sends_nothing_else():
     toggl, sent, _ = api(
         [Reply(200, {"a": 1}, quota(5, 900)), Reply(200, [{"organization_id": None, "remaining": 3}])],
     )
     toggl.request("GET", "/me/x")
     with pytest.raises(RateLimitError) as caught:
         toggl.request("GET", "/me/y")
-    assert len(sent) == 2 and 216 <= caught.value.retry_after <= 264
+    assert len(sent) == 2 and 810 <= caught.value.retry_after <= 990
 
 
 def test_plenty_of_requests_left_means_no_waiting():
@@ -211,8 +211,7 @@ def test_a_hold_is_remembered_so_callers_do_not_each_check_again():
         [
             Reply(200, {"a": 1}, quota(5)),
             Reply(200, [{"organization_id": None, "remaining": 3}]),
-            Reply(200, [{"organization_id": None, "remaining": 20}]),
-            Reply(200, {"ok": 1}),
+            Reply(200, {"ok": 1}, quota(25)),
         ],
         clock,
     )
@@ -224,9 +223,33 @@ def test_a_hold_is_remembered_so_callers_do_not_each_check_again():
         toggl.request("GET", "/me/c")  # held already: refused here, nothing sent
     assert len(sent) == 2
     assert second.value.retry_after < first.value.retry_after and "3 left" in str(second.value)
-    clock.now += 300  # past the hold: the count is asked again, and now there is room
+    clock.now += 1000  # past the window reset: the count is asked again, and now there is room
     assert toggl.request("GET", "/me/d") == {"ok": 1}
-    assert len(sent) == 4
+    assert len(sent) == 3  # /me/a, the one check, and /me/d: no check for the held callers
+
+
+def test_a_low_count_holds_until_the_window_resets_and_does_not_check_again_meanwhile():
+    """The reset time is known from the replies, so no check is needed to know when to try again:
+    each check spends a request from the timer's reserve."""
+    clock = Clock()
+    toggl, sent, _ = api(
+        [
+            Reply(200, {"a": 1}, quota(5, 1500)),
+            Reply(200, [{"organization_id": None, "remaining": 3}], quota(4, 1490)),
+            Reply(200, {"ok": 1}, quota(25)),
+        ],
+        clock,
+    )
+    toggl.request("GET", "/me/a")
+    with pytest.raises(RateLimitError) as first:
+        toggl.request("GET", "/me/b")
+    assert len(sent) == 2 and 1490 * 0.9 <= first.value.retry_after <= 1500 * 1.1, first.value.retry_after
+    clock.now += 600
+    with pytest.raises(RateLimitError):
+        toggl.request("GET", "/me/c")
+    assert len(sent) == 2, "held: no further check during the window"
+    clock.now += 1000  # past the reset
+    assert toggl.request("GET", "/me/d") == {"ok": 1}
 
 
 def test_every_request_logs_the_quota_the_reply_reports(caplog):

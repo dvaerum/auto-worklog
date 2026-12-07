@@ -94,6 +94,7 @@ class QuotaGuard:
         self._until = 0.0
         self._remaining: dict[str, int] = {}
         self._hold_until: dict[str, float] = {}
+        self._resets_in: dict[str, str] = {}
         self._me: dict[str, tuple[float, Any]] = {}
         self._rate_limited_in_a_row = 0
         self._lock = threading.Lock()
@@ -116,6 +117,21 @@ class QuotaGuard:
         with self._lock:
             self._remaining[bucket] = remaining
 
+    def was_held(self, bucket: str) -> bool:
+        """Whether the hold on ``bucket`` has ended: then its old count is stale, and the next request
+        goes ahead (its own reply sets the count again)."""
+        with self._lock:
+            ended = bucket in self._hold_until and self._clock() >= self._hold_until[bucket]
+            if ended:
+                self._remaining.pop(bucket, None)
+                del self._hold_until[bucket]
+            return ended
+
+    def reset_in(self, bucket: str) -> Optional[float]:
+        """Seconds until the window resets as the last reply for ``bucket`` said, if it said."""
+        found = self._resets_in.get(bucket)
+        return float(found) if found is not None else None
+
     def hold(self, bucket: str, seconds: float) -> None:
         """Remember that ``bucket`` is held for ``seconds``: callers are then refused here, without
         each one asking Toggl again."""
@@ -137,6 +153,7 @@ class QuotaGuard:
         if remaining is not None and resets is not None and str(remaining).isdigit() and str(resets).isdigit():
             with self._lock:
                 self._remaining[bucket] = int(remaining)
+                self._resets_in[bucket] = str(resets)
 
     RATE_BASE, RATE_CAP = 30.0, 240.0
 
@@ -197,7 +214,10 @@ class TogglApi:
         logger.debug("Toggl GET /me/quota: %s left (reserve %s); the reply itself says %s", remaining, self._reserve, _quota_text(response.headers))
         self._guard.set_remaining(remaining, bucket)
         if remaining <= self._reserve:
-            wait = QuotaGuard.RATE_CAP * random.uniform(0.9, 1.1)
+            # Hold until the window resets: the replies say when, so checking again only spends a request.
+            # Without a reset time, fall back to the 4-minute wait.
+            resets = self._guard.reset_in(bucket)
+            wait = resets if resets is not None else QuotaGuard.RATE_CAP * random.uniform(0.9, 1.1)
             self._guard.hold(bucket, wait)
             raise RateLimitError(wait, left=remaining)
 
@@ -221,7 +241,7 @@ class TogglApi:
             wait, left = self._guard.held_for(bucket)
             if wait > 0:
                 raise RateLimitError(wait, left=left)
-            if self._guard.low(self._reserve, bucket):
+            if self._guard.low(self._reserve, bucket) and not self._guard.was_held(bucket):
                 self._confirm_quota(bucket)
         response = self._send(
             method, API + path, json=body, params=params, auth=(self._token, "api_token"), timeout=self._timeout
