@@ -111,8 +111,8 @@ def test_low_quota_is_confirmed_with_me_quota_and_the_send_goes_when_above_the_r
         [Reply(200, {"a": 1}, quota(5, 900)), Reply(200, [{"organization_id": None, "remaining": 20}]), Reply(200, {"b": 2})],
         clock,
     )
-    toggl.request("GET", "/x")
-    assert toggl.request("GET", "/y") == {"b": 2}
+    toggl.request("GET", "/me/x")
+    assert toggl.request("GET", "/me/y") == {"b": 2}
     assert len(sent) == 3 and sent[1][1].endswith("/me/quota")
 
 
@@ -120,9 +120,9 @@ def test_low_quota_with_nothing_above_the_reserve_defers_about_4_minutes_and_sen
     toggl, sent, _ = api(
         [Reply(200, {"a": 1}, quota(5, 900)), Reply(200, [{"organization_id": None, "remaining": 3}])],
     )
-    toggl.request("GET", "/x")
+    toggl.request("GET", "/me/x")
     with pytest.raises(RateLimitError) as caught:
-        toggl.request("GET", "/y")
+        toggl.request("GET", "/me/y")
     assert len(sent) == 2 and 216 <= caught.value.retry_after <= 264
 
 
@@ -150,12 +150,36 @@ def test_a_hold_for_a_low_quota_says_so_and_does_not_claim_toggl_sent_a_429():
     """Toggl sent no 429 here: the count of requests left is at or below the timer's reserve, so
     the log must name that, or it points the reader at a limit that was never hit."""
     toggl, _, _ = api([Reply(200, {"a": 1}, quota(5, 900)), Reply(200, [{"organization_id": None, "remaining": 3}])])
-    toggl.request("GET", "/x")
+    toggl.request("GET", "/me/x")
     with pytest.raises(RateLimitError) as caught:
-        toggl.request("GET", "/y")
+        toggl.request("GET", "/me/y")
     message = str(caught.value)
     assert "429" not in message and "3 left" in message and "timer" in message, message
     assert caught.value.retry_after is not None
+
+
+def test_a_low_me_count_holds_me_calls_but_not_workspace_calls():
+    """Toggl counts /me calls and each organization's calls apart: one count per kind."""
+    toggl, sent, _ = api(
+        [
+            Reply(200, {"a": 1}, quota(5)),
+            Reply(200, {"p": 1}, quota(25)),
+            Reply(200, [{"organization_id": None, "remaining": 3}], quota(4)),
+        ]
+    )
+    toggl.request("GET", "/me/a")  # the /me count is low: 5 left
+    toggl.request("GET", "/workspaces/1/projects")  # a workspace reply must not hide that
+    with pytest.raises(RateLimitError):
+        toggl.request("GET", "/me/b")
+    assert sent[2][1].endswith("/me/quota")
+
+
+def test_a_low_workspace_count_does_not_hold_me_calls():
+    toggl, sent, _ = api([Reply(200, {"p": 1}, quota(25)), Reply(200, {"a": 1}, quota(5)), Reply(200, {"q": 1})])
+    toggl.request("GET", "/workspaces/1/projects")
+    toggl.request("GET", "/me/a")  # the /me count is now low: 5 left
+    assert toggl.request("GET", "/workspaces/1/projects") == {"q": 1}  # the workspace count is not
+    assert len(sent) == 3
 
 
 def test_every_request_logs_the_quota_the_reply_reports(caplog):
@@ -187,9 +211,9 @@ def test_the_me_quota_check_logs_what_it_found_and_what_the_reply_said_was_left(
             Reply(200, [{"organization_id": None, "remaining": 3}], quota(4, 880)),
         ]
     )
-    toggl.request("GET", "/x")
+    toggl.request("GET", "/me/x")
     with caplog.at_level(logging.DEBUG, logger="auto_worklog.toggl_rest"), pytest.raises(RateLimitError):
-        toggl.request("GET", "/y")
+        toggl.request("GET", "/me/y")
     lines = [r.getMessage() for r in caplog.records if r.name == "auto_worklog.toggl_rest"]
     check = [line for line in lines if "/me/quota" in line]
     assert check and "3 left" in check[0] and "4 left" in check[0], lines
