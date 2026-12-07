@@ -17,17 +17,19 @@ in
 pkgs.mkShell {
   name = "auto-worklog-dev";
 
-  buildInputs =
-    [ python3 ]
-    ++ (systemDeps pkgs)
-    ++ (runtimePythonDeps python3.pkgs)
-    ++ (with python3.pkgs; [
-      pytest
-      black
-      mypy
-      python-lsp-server
-      pylint
-    ]);
+  buildInputs = [
+    python3
+  ]
+  ++ (systemDeps pkgs)
+  ++ (runtimePythonDeps python3.pkgs)
+  ++ (with python3.pkgs; [
+    pytest
+    time-machine
+    black
+    mypy
+    python-lsp-server
+    pylint
+  ]);
 
   shellHook = ''
     echo "🔨 Auto Worklog development environment"
