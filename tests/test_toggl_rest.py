@@ -205,6 +205,30 @@ def test_callers_asking_for_the_default_workspace_at_the_same_time_share_one_req
     assert len(sent) == 1 and results == [{"default_workspace_id": 7}] * 3
 
 
+def test_a_hold_is_remembered_so_callers_do_not_each_check_again():
+    clock = Clock()
+    toggl, sent, _ = api(
+        [
+            Reply(200, {"a": 1}, quota(5)),
+            Reply(200, [{"organization_id": None, "remaining": 3}]),
+            Reply(200, [{"organization_id": None, "remaining": 20}]),
+            Reply(200, {"ok": 1}),
+        ],
+        clock,
+    )
+    toggl.request("GET", "/me/a")
+    with pytest.raises(RateLimitError) as first:
+        toggl.request("GET", "/me/b")  # the one check
+    clock.now += 60
+    with pytest.raises(RateLimitError) as second:
+        toggl.request("GET", "/me/c")  # held already: refused here, nothing sent
+    assert len(sent) == 2
+    assert second.value.retry_after < first.value.retry_after and "3 left" in str(second.value)
+    clock.now += 300  # past the hold: the count is asked again, and now there is room
+    assert toggl.request("GET", "/me/d") == {"ok": 1}
+    assert len(sent) == 4
+
+
 def test_every_request_logs_the_quota_the_reply_reports(caplog):
     import logging
 

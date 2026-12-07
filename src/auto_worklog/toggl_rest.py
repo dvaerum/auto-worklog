@@ -93,6 +93,7 @@ class QuotaGuard:
         self._clock = clock
         self._until = 0.0
         self._remaining: dict[str, int] = {}
+        self._hold_until: dict[str, float] = {}
         self._me: dict[str, tuple[float, Any]] = {}
         self._rate_limited_in_a_row = 0
         self._lock = threading.Lock()
@@ -114,6 +115,17 @@ class QuotaGuard:
     def set_remaining(self, remaining: int, bucket: str) -> None:
         with self._lock:
             self._remaining[bucket] = remaining
+
+    def hold(self, bucket: str, seconds: float) -> None:
+        """Remember that ``bucket`` is held for ``seconds``: callers are then refused here, without
+        each one asking Toggl again."""
+        with self._lock:
+            self._hold_until[bucket] = self._clock() + seconds
+
+    def held_for(self, bucket: str) -> tuple[float, Optional[int]]:
+        """Seconds left of the hold on ``bucket`` (0 when none), and the count that caused it."""
+        with self._lock:
+            return max(0.0, self._hold_until.get(bucket, 0.0) - self._clock()), self._remaining.get(bucket)
 
     def block(self, seconds: float) -> None:
         with self._lock:
@@ -185,7 +197,9 @@ class TogglApi:
         logger.debug("Toggl GET /me/quota: %s left (reserve %s); the reply itself says %s", remaining, self._reserve, _quota_text(response.headers))
         self._guard.set_remaining(remaining, bucket)
         if remaining <= self._reserve:
-            raise RateLimitError(QuotaGuard.RATE_CAP * random.uniform(0.9, 1.1), left=remaining)
+            wait = QuotaGuard.RATE_CAP * random.uniform(0.9, 1.1)
+            self._guard.hold(bucket, wait)
+            raise RateLimitError(wait, left=remaining)
 
     def request(self, method: str, path: str, body: Optional[dict] = None, params: Optional[dict] = None) -> Any:
         if not (method == "GET" and path == "/me" and not params):
@@ -203,8 +217,12 @@ class TogglApi:
     def _request(self, method: str, path: str, body: Optional[dict], params: Optional[dict]) -> Any:
         self._guard.check()
         bucket = quota_bucket(path)
-        if path != "/me/quota" and self._guard.low(self._reserve, bucket):
-            self._confirm_quota(bucket)
+        if path != "/me/quota":
+            wait, left = self._guard.held_for(bucket)
+            if wait > 0:
+                raise RateLimitError(wait, left=left)
+            if self._guard.low(self._reserve, bucket):
+                self._confirm_quota(bucket)
         response = self._send(
             method, API + path, json=body, params=params, auth=(self._token, "api_token"), timeout=self._timeout
         )
