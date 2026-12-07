@@ -105,15 +105,25 @@ def quota(remaining, resets_in=900):
     return {"X-Toggl-Quota-Remaining": str(remaining), "X-Toggl-Quota-Resets-In": str(resets_in)}
 
 
-def test_when_few_requests_are_left_the_next_one_waits_and_keeps_them_for_the_timer():
+def test_low_quota_is_confirmed_with_me_quota_and_the_send_goes_when_above_the_reserve():
     clock = Clock()
-    toggl, sent, _ = api([Reply(200, {"a": 1}, quota(5, 900)), Reply(200, {"b": 2})], clock)
-    assert toggl.request("GET", "/x") == {"a": 1}         # the reply says 5 are left
-    with pytest.raises(TogglQuotaError) as caught:
-        toggl.request("GET", "/y")                          # not spent: the last few are for the timer
-    assert len(sent) == 1 and "kept for the timer" in str(caught.value) and caught.value.retry_after is not None
-    clock.now += 901                                        # the window is over
+    toggl, sent, _ = api(
+        [Reply(200, {"a": 1}, quota(5, 900)), Reply(200, [{"organization_id": None, "remaining": 20}]), Reply(200, {"b": 2})],
+        clock,
+    )
+    toggl.request("GET", "/x")
     assert toggl.request("GET", "/y") == {"b": 2}
+    assert len(sent) == 3 and sent[1][1].endswith("/me/quota")
+
+
+def test_low_quota_with_nothing_above_the_reserve_defers_about_4_minutes_and_sends_nothing_else():
+    toggl, sent, _ = api(
+        [Reply(200, {"a": 1}, quota(5, 900)), Reply(200, [{"organization_id": None, "remaining": 3}])],
+    )
+    toggl.request("GET", "/x")
+    with pytest.raises(RateLimitError) as caught:
+        toggl.request("GET", "/y")
+    assert len(sent) == 2 and 216 <= caught.value.retry_after <= 264
 
 
 def test_plenty_of_requests_left_means_no_waiting():
