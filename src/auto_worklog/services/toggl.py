@@ -22,7 +22,7 @@ from toggl import api, utils, exceptions
 
 from ..notification import Notifications
 from ..projects import TogglProjects
-from ..toggl_rest import RateLimitError, TogglApi, TogglQuotaError
+from ..toggl_rest import PlanRefusalError, RateLimitError, TogglApi, TogglQuotaError
 from ..worklog import WorkEntry
 from .base import ProjectCatalog, ServiceLookupError, ServiceUnavailableError, TokenStatus
 
@@ -56,9 +56,9 @@ def _with_retries(what: str, call):
         try:
             return call()
         except exceptions.TogglPremiumException as err:
-            # toggl-cli words every 402 as "Premium functionality"; for the timer it is the hourly
-            # request limit (30 an hour on the Free plan), or a plan that lacks a feature.
-            raise TogglQuotaError(None, str(err)) from err
+            # toggl-cli words every 402 as "Premium functionality" and does not pass the headers on, so
+            # the timer's 402 cannot be told from a plan refusal: it is treated as one.
+            raise PlanRefusalError(str(err)) from err
         except exceptions.TogglServerException as err:
             last = err
             logger.error("Toggl (%s) - server error, try %d of %d: %s", what, attempt + 1, _TRIES, err)
@@ -187,7 +187,7 @@ class TogglService:
             found = self._api().request(
                 "GET", "/me/time_entries", params={"start_date": start.isoformat(), "end_date": stop.isoformat()}
             ) or []
-        except (*_NETWORK_ERRORS, TogglQuotaError, RateLimitError):
+        except (*_NETWORK_ERRORS, TogglQuotaError, RateLimitError, PlanRefusalError):
             raise  # the decorator turns the network ones into ServiceUnavailableError; the limit says what it is
         except Exception as err:  # noqa: BLE001 - re-raised with the step named
             raise ServiceLookupError(f"listing the time entries of {first.isoformat()} to {last.isoformat()}: {err}") from err
@@ -226,7 +226,7 @@ class TogglService:
             return cached[1]
         try:
             names = self._fetch_project_names()
-        except (*_NETWORK_ERRORS, TogglQuotaError, RateLimitError):
+        except (*_NETWORK_ERRORS, TogglQuotaError, RateLimitError, PlanRefusalError):
             raise
         except Exception as err:  # noqa: BLE001 - re-raised with the step named
             raise ServiceLookupError(f"listing the Toggl projects: {err}") from err

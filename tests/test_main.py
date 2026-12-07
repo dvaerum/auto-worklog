@@ -83,3 +83,22 @@ def test_the_retry_clock_is_the_wall_clock_so_a_sleeping_laptop_retries_when_it_
     from auto_worklog.hooks import HookConfig, HookRunner
 
     assert HookRunner(HookConfig(), start_thread=False)._now is time.time
+
+
+def test_a_plan_refusal_is_one_error_line_and_a_notification(caplog, monkeypatch):
+    import logging
+
+    from auto_worklog import __main__ as main
+    from auto_worklog.toggl_rest import PlanRefusalError
+
+    sent = []
+    monkeypatch.setattr(main, "_notify_plan_refusal", lambda name, err: sent.append((name, str(err))))
+
+    def trigger():
+        raise PlanRefusalError("this feature needs a paid plan")
+
+    with caplog.at_level(logging.DEBUG):
+        run_trigger("unlock", trigger)
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 1 and errors[0].exc_info is None
+    assert len(sent) == 1 and sent[0][0] == "unlock" and "this feature needs a paid plan" in sent[0][1]

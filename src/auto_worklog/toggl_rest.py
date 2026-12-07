@@ -46,6 +46,15 @@ class TogglQuotaError(Exception):
         return None if self.resets_in is None else self.resets_in + 5.0
 
 
+class PlanRefusalError(Exception):
+    """Toggl answered 402 without a reset time: the plan lacks the feature, so retrying cannot help.
+    The body says which feature; it is logged once and never retried or queued."""
+
+    def __init__(self, detail: str = "") -> None:
+        self.detail = detail
+        super().__init__(f"Toggl refused the request (402, the plan lacks this feature): {detail or 'no details'}")
+
+
 class RateLimitError(Exception):
     """Toggl answered 429: too many requests too fast. ``retry_after`` (seconds) is what Toggl said
     to wait, when it said so; the send is deferred for that long, never slept on here."""
@@ -142,7 +151,7 @@ class TogglApi:
             if resets is not None and str(resets).isdigit():
                 self._guard.block(int(resets))
                 raise TogglQuotaError(int(resets))
-            raise TogglQuotaError(None, str(getattr(response, "text", ""))[:200])
+            raise PlanRefusalError(str(getattr(response, "text", ""))[:200])
         if response.status_code == 429:
             retry = response.headers.get("Retry-After")
             raise RateLimitError(float(retry) if retry is not None and str(retry).isdigit() else None)

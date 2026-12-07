@@ -357,13 +357,13 @@ def test_stopping_gives_up_after_a_few_server_errors_too(monkeypatch):
         TogglService("t").stop_current_entry(pendulum.datetime(2026, 11, 25, 12))
 
 
-def test_a_402_from_the_timer_calls_is_the_hourly_limit_not_a_mystery_premium_error(monkeypatch):
-    from auto_worklog.toggl_rest import TogglQuotaError
+def test_a_402_from_the_timer_calls_is_a_plan_refusal_because_the_headers_are_not_visible(monkeypatch):
+    from auto_worklog.toggl_rest import PlanRefusalError
 
     def refused(**_kwargs):
         raise toggl_exceptions.TogglPremiumException("Request tried to utilized Premium functionality on workspace which is not Premium!")
 
     monkeypatch.setattr(api.TimeEntry, "start_and_save", staticmethod(refused))
-    with pytest.raises(TogglQuotaError) as caught:
+    with pytest.raises(PlanRefusalError) as caught:
         TogglService("t").start_entry("work")
-    assert caught.value.expected is True and "402" in str(caught.value)
+    assert "402" in str(caught.value)

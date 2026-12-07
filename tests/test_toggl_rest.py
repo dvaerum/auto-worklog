@@ -80,12 +80,14 @@ def test_the_block_is_shared_by_every_caller_using_the_same_guard():
     assert sent_b == []
 
 
-def test_a_402_without_quota_headers_is_reported_with_toggls_words_and_blocks_nothing():
+def test_a_402_without_quota_headers_is_a_plan_refusal_with_the_body_and_blocks_nothing():
+    from auto_worklog.toggl_rest import PlanRefusalError
+
     toggl, sent, _ = api([Reply(402, "this feature needs a paid plan"), Reply(200, {"ok": 1})])
-    with pytest.raises(TogglQuotaError) as caught:
+    with pytest.raises(PlanRefusalError) as caught:
         toggl.request("GET", "/me")
-    assert caught.value.resets_in is None and "paid plan" in str(caught.value)
-    assert toggl.request("GET", "/me") == {"ok": 1}  # nothing says when to stop, so the next call is tried
+    assert "paid plan" in str(caught.value)
+    assert toggl.request("GET", "/me") == {"ok": 1}  # a refusal is not a quota: nothing is blocked
 
 
 def test_other_errors_stay_http_errors():

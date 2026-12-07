@@ -22,6 +22,7 @@ from auto_worklog.notification import Notifications
 from auto_worklog.tracker import Tracker
 from auto_worklog import services
 from auto_worklog.services.base import ServiceUnavailableError, TokenStatus
+from auto_worklog.toggl_rest import PlanRefusalError
 from auto_worklog import logic as l
 
 # The daily run happens this many seconds after its set time at the latest: a random delay per day.
@@ -63,6 +64,14 @@ def start_week_summary(integrations, at: str) -> None:
     DailyTimer(at, lambda: run_trigger("hooks", lambda: integrations.on_week_summary_due(force=True)), jitter=WEEK_SUMMARY_JITTER).start()
 
 
+def _notify_plan_refusal(name: str, err: Exception) -> None:
+    """Tell the user a feature needs a plan upgrade; best-effort, a missing desktop must not hide the log line."""
+    try:
+        Notifications().send_notification("auto-worklog: Toggl plan", f"{name}: {err}")
+    except Exception:  # noqa: BLE001 - the ERROR line above already says it; no desktop session is not a failure
+        logger.debug("Could not send the plan-refusal notification", exc_info=True)
+
+
 def run_trigger(name: str, trigger) -> None:
     """Run a trigger so that a failure is logged and never reaches the D-Bus handler."""
     try:
@@ -70,6 +79,9 @@ def run_trigger(name: str, trigger) -> None:
     except ServiceUnavailableError as err:
         # Expected while offline (laptop on the move, DNS not up yet): no traceback.
         logger.warning("Trigger %s skipped, a time service is unreachable: %s", name, err)
+    except PlanRefusalError as err:
+        logger.error("Trigger %s refused by Toggl, not retried: %s", name, err)
+        _notify_plan_refusal(name, err)
     except Exception as err:
         if getattr(err, "expected", False):
             # A limit (Toggl's hourly one), not a bug: one line says it.
