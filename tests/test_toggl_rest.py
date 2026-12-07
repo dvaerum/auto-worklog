@@ -146,6 +146,18 @@ def test_the_default_workspace_lookup_is_made_once():
     assert len(sent) == 1
 
 
+def test_a_hold_for_a_low_quota_says_so_and_does_not_claim_toggl_sent_a_429():
+    """Toggl sent no 429 here: the count of requests left is at or below the timer's reserve, so
+    the log must name that, or it points the reader at a limit that was never hit."""
+    toggl, _, _ = api([Reply(200, {"a": 1}, quota(5, 900)), Reply(200, [{"organization_id": None, "remaining": 3}])])
+    toggl.request("GET", "/x")
+    with pytest.raises(RateLimitError) as caught:
+        toggl.request("GET", "/y")
+    message = str(caught.value)
+    assert "429" not in message and "3 left" in message and "timer" in message, message
+    assert caught.value.retry_after is not None
+
+
 def test_a_429_with_retry_after_is_deferred_not_slept_on(monkeypatch):
     """Toggl's rate limit (429) says how long to wait in Retry-After. The caller must get that
     number back to defer the send; sleeping here would hold up the unlock handler."""

@@ -48,17 +48,22 @@ class PlanRefusalError(Exception):
 
 
 class RateLimitError(Exception):
-    """Toggl answered 429: too many requests too fast. ``retry_after`` (seconds) is what Toggl said
-    to wait, when it said so; the send is deferred for that long, never slept on here."""
+    """A send has to wait: Toggl answered 429 (too many requests too fast), or the count of requests
+    left is at or below the timer's reserve (``left`` says how many). ``retry_after`` (seconds) is
+    how long to wait; the send is deferred for that long, never slept on here."""
 
     expected = True  # a limit, not a bug: one line in the log
 
-    def __init__(self, retry_after: Optional[float] = None) -> None:
+    def __init__(self, retry_after: Optional[float] = None, left: Optional[int] = None) -> None:
         self.retry_after = retry_after
-        super().__init__(
-            "Toggl is rate limiting requests (429)"
-            + (f"; it asks for about {round(retry_after)} seconds" if retry_after is not None else "")
-        )
+        self.left = left
+        if left is not None:
+            message = f"Toggl's hourly request count is low ({left} left), so requests wait to keep the last ones for the timer"
+        else:
+            message = "Toggl is rate limiting requests (429)" + (
+                f"; it asks for about {round(retry_after)} seconds" if retry_after is not None else ""
+            )
+        super().__init__(message)
 
 
 class QuotaGuard:
@@ -157,7 +162,7 @@ class TogglApi:
         remaining = min(mine)
         self._guard.set_remaining(remaining)
         if remaining <= self._reserve:
-            raise RateLimitError(QuotaGuard.RATE_CAP * random.uniform(0.9, 1.1))
+            raise RateLimitError(QuotaGuard.RATE_CAP * random.uniform(0.9, 1.1), left=remaining)
 
     def request(self, method: str, path: str, body: Optional[dict] = None, params: Optional[dict] = None) -> Any:
         is_me = method == "GET" and path == "/me" and not params
