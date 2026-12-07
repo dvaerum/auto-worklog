@@ -148,3 +148,21 @@ def test_a_429_with_retry_after_is_deferred_not_slept_on(monkeypatch):
         client.request("GET", "/me/time_entries")
     assert err.value.retry_after == 12
     assert slept == []
+
+
+
+def test_a_429_without_retry_after_backs_off_30_60_120_240_seconds_each_jittered_then_stays_at_4_minutes():
+    """No Retry-After: the waits double from 30 s and cap at 4 minutes, each within 10%. A successful
+    reply starts the count again. Nothing sleeps: the caller defers by the number handed back."""
+    toggl, _, _ = api([Reply(429) for _ in range(6)] + [Reply(200, {"ok": 1}), Reply(429)])
+    waits = []
+    for _ in range(6):
+        with pytest.raises(RateLimitError) as err:
+            toggl.request("GET", "/me/time_entries")
+        waits.append(err.value.retry_after)
+    for got, base in zip(waits, [30, 60, 120, 240, 240, 240]):
+        assert base * 0.9 <= got <= base * 1.1, (got, base)
+    assert toggl.request("GET", "/me") == {"ok": 1}
+    with pytest.raises(RateLimitError) as err:
+        toggl.request("GET", "/me/time_entries")
+    assert 27 <= err.value.retry_after <= 33  # the count started again after the success

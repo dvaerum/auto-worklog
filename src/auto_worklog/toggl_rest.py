@@ -10,6 +10,7 @@ has reset: every request after the limit would only be counted again.
 
 from __future__ import annotations
 
+import random
 import threading
 import time
 from typing import Any, Callable, Optional
@@ -79,6 +80,7 @@ class QuotaGuard:
         self._remaining: Optional[int] = None
         self._window_end = 0.0
         self._me: dict[str, tuple[float, Any]] = {}
+        self._rate_limited_in_a_row = 0
         self._lock = threading.Lock()
 
     def check(self, reserve: int = 0) -> None:
@@ -104,6 +106,20 @@ class QuotaGuard:
         if remaining is not None and resets is not None and str(remaining).isdigit() and str(resets).isdigit():
             with self._lock:
                 self._remaining, self._window_end = int(remaining), self._clock() + int(resets)
+
+    RATE_BASE, RATE_CAP = 30.0, 240.0
+
+    def rate_limit_wait(self) -> float:
+        """The next wait after a 429 with no Retry-After: 30 s, 60 s, 120 s, then 4 minutes, each
+        within 10%. Consecutive 429s count; a successful reply starts the count again."""
+        with self._lock:
+            n = self._rate_limited_in_a_row
+            self._rate_limited_in_a_row += 1
+        return min(self.RATE_BASE * 2**n, self.RATE_CAP) * random.uniform(0.9, 1.1)
+
+    def rate_limit_cleared(self) -> None:
+        with self._lock:
+            self._rate_limited_in_a_row = 0
 
     ME_TTL = 3600.0
 
@@ -154,8 +170,11 @@ class TogglApi:
             raise PlanRefusalError(str(getattr(response, "text", ""))[:200])
         if response.status_code == 429:
             retry = response.headers.get("Retry-After")
-            raise RateLimitError(float(retry) if retry is not None and str(retry).isdigit() else None)
+            if retry is not None and str(retry).isdigit():
+                raise RateLimitError(float(retry))
+            raise RateLimitError(self._guard.rate_limit_wait())
         response.raise_for_status()
+        self._guard.rate_limit_cleared()
         data = response.json()
         if is_me:
             self._guard.store_me(self._token, data)
