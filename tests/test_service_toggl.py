@@ -402,7 +402,7 @@ def test_a_402_when_reading_the_running_entry_is_a_plan_refusal_not_a_raw_except
 
     monkeypatch.setattr(api.TimeEntry.objects, "current", refused)
     with pytest.raises(PlanRefusalError):
-        TogglService("t").current_entry()
+        handler_for(FakeApi([], [])).current_entry()
 
 
 def test_a_402_when_stopping_is_a_plan_refusal_even_while_looking_up_the_running_entry(monkeypatch):
@@ -413,7 +413,7 @@ def test_a_402_when_stopping_is_a_plan_refusal_even_while_looking_up_the_running
 
     monkeypatch.setattr(api.TimeEntry.objects, "current", refused)
     with pytest.raises(PlanRefusalError):
-        TogglService("t").stop_current_entry()
+        handler_for(FakeApi([], [])).stop_current_entry()
 
 
 def test_a_402_when_setting_a_stop_is_a_plan_refusal(monkeypatch):
@@ -424,7 +424,7 @@ def test_a_402_when_setting_a_stop_is_a_plan_refusal(monkeypatch):
 
     monkeypatch.setattr(api.TimeEntry.objects, "get", refused)
     with pytest.raises(PlanRefusalError):
-        TogglService("t").set_stop(WorkEntry(start=pendulum.now(), stop=None, id="5"), pendulum.now())
+        handler_for(FakeApi([], [])).set_stop(WorkEntry(start=pendulum.now(), stop=None, id="5"), pendulum.now())
 
 
 def test_a_402_when_saving_a_stop_is_a_plan_refusal_too(monkeypatch):
@@ -439,4 +439,30 @@ def test_a_402_when_saving_a_stop_is_a_plan_refusal_too(monkeypatch):
 
     monkeypatch.setattr(api.TimeEntry.objects, "get", lambda _id: Raw())
     with pytest.raises(PlanRefusalError):
-        TogglService("t").set_stop(WorkEntry(start=pendulum.now(), stop=None, id="5"), pendulum.now())
+        handler_for(FakeApi([], [])).set_stop(WorkEntry(start=pendulum.now(), stop=None, id="5"), pendulum.now())
+
+
+def test_a_timer_402_that_is_the_hourly_limit_is_reported_as_the_limit(monkeypatch):
+    """toggl-cli hides the quota headers, so the timer's 402 is checked with one REST call: its reply
+    carries the reset time when the limit is what refused it."""
+    from auto_worklog.toggl_rest import TogglQuotaError
+
+    def refused(**_kwargs):
+        raise _premium()
+
+    monkeypatch.setattr(api.TimeEntry, "start_and_save", staticmethod(refused))
+    handler = handler_for(FakeApi(TogglQuotaError(618), []))
+    with pytest.raises(TogglQuotaError) as caught:
+        handler.start_entry("work")
+    assert caught.value.resets_in == 618
+
+
+def test_a_timer_402_that_the_rest_call_does_not_confirm_as_the_limit_stays_a_plan_refusal(monkeypatch):
+    from auto_worklog.toggl_rest import PlanRefusalError
+
+    def refused(**_kwargs):
+        raise _premium()
+
+    monkeypatch.setattr(api.TimeEntry, "start_and_save", staticmethod(refused))
+    with pytest.raises(PlanRefusalError):
+        handler_for(FakeApi([], [])).start_entry("work")
