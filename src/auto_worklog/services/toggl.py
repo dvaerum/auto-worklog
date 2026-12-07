@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import threading
 import time
 from datetime import date
 from time import sleep
@@ -87,6 +88,7 @@ class TogglService:
         self._config = utils.Config.factory()
         self._config.api_token = token
         self._project_cache: Optional[tuple[float, dict[int, str]]] = None
+        self._project_lock = threading.Lock()
 
     @classmethod
     def from_settings(cls, settings: Mapping[str, object], default_token: Optional[str]) -> "TogglService":
@@ -221,17 +223,21 @@ class TogglService:
     def _project_names(self, refresh: bool = False) -> dict[int, str]:
         """The workspace's projects, id -> name, read as one list and kept for a few minutes (the
         entries name their project only by id)."""
-        cached = self._project_cache
-        if not refresh and cached is not None and time.monotonic() - cached[0] < self._PROJECT_NAMES_TTL:
-            return cached[1]
-        try:
-            names = self._fetch_project_names()
-        except (*_NETWORK_ERRORS, TogglQuotaError, RateLimitError, PlanRefusalError):
-            raise
-        except Exception as err:  # noqa: BLE001 - re-raised with the step named
-            raise ServiceLookupError(f"listing the Toggl projects: {err}") from err
-        self._project_cache = (time.monotonic(), names)
-        return names
+        asked = time.monotonic()
+        # One list serves every caller: those asking at the same moment (the two weeks sent at
+        # start-up) wait here and take what the first one read, instead of each listing the projects.
+        with self._project_lock:
+            cached = self._project_cache
+            if cached is not None and (cached[0] >= asked or (not refresh and asked - cached[0] < self._PROJECT_NAMES_TTL)):
+                return cached[1]
+            try:
+                names = self._fetch_project_names()
+            except (*_NETWORK_ERRORS, TogglQuotaError, RateLimitError, PlanRefusalError):
+                raise
+            except Exception as err:  # noqa: BLE001 - re-raised with the step named
+                raise ServiceLookupError(f"listing the Toggl projects: {err}") from err
+            self._project_cache = (time.monotonic(), names)
+            return names
 
     def _fetch_project_names(self) -> dict[int, str]:
         return TogglProjects(self._api().request).names_by_id()

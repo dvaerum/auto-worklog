@@ -182,6 +182,29 @@ def test_a_low_workspace_count_does_not_hold_me_calls():
     assert len(sent) == 3
 
 
+def test_callers_asking_for_the_default_workspace_at_the_same_time_share_one_request():
+    """Start-up asks /me from several threads at once; each used to miss the cache and send its own."""
+    import threading
+    import time
+
+    sent = []
+
+    def slow_send(method, url, **kwargs):
+        sent.append(url)
+        time.sleep(0.2)  # long enough for every thread to have asked before the first reply
+        return Reply(200, {"default_workspace_id": 7}, quota(20))
+
+    guard = QuotaGuard(Clock())
+    results = []
+    threads = [
+        threading.Thread(target=lambda: results.append(TogglApi("tok", send=slow_send, guard=guard).request("GET", "/me")))
+        for _ in range(3)
+    ]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert len(sent) == 1 and results == [{"default_workspace_id": 7}] * 3
+
+
 def test_every_request_logs_the_quota_the_reply_reports(caplog):
     import logging
 

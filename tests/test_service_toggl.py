@@ -367,3 +367,24 @@ def test_a_402_from_the_timer_calls_is_a_plan_refusal_because_the_headers_are_no
     with pytest.raises(PlanRefusalError) as caught:
         TogglService("t").start_entry("work")
     assert "402" in str(caught.value)
+
+
+def test_projects_asked_for_at_the_same_time_are_listed_once():
+    """The two weeks sent at start-up each look up project names; both used to list the projects."""
+    import threading
+    import time
+
+    handler = TogglService("t")
+    listed = []
+
+    def slow_list():
+        listed.append(1)
+        time.sleep(0.2)
+        return {7: "Alpha"}
+
+    handler._fetch_project_names = slow_list
+    found = []
+    threads = [threading.Thread(target=lambda: found.append(handler._project_names())) for _ in range(3)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert len(listed) == 1 and found == [{7: "Alpha"}] * 3

@@ -96,6 +96,7 @@ class QuotaGuard:
         self._me: dict[str, tuple[float, Any]] = {}
         self._rate_limited_in_a_row = 0
         self._lock = threading.Lock()
+        self.me_lock = threading.Lock()
 
     def check(self) -> None:
         """Refuse locally, without a request, while Toggl's hourly limit is used up."""
@@ -187,11 +188,19 @@ class TogglApi:
             raise RateLimitError(QuotaGuard.RATE_CAP * random.uniform(0.9, 1.1), left=remaining)
 
     def request(self, method: str, path: str, body: Optional[dict] = None, params: Optional[dict] = None) -> Any:
-        is_me = method == "GET" and path == "/me" and not params
-        if is_me:
+        if not (method == "GET" and path == "/me" and not params):
+            return self._request(method, path, body, params)
+        # The default workspace does not change: one lookup serves everyone, also the callers that
+        # ask at the same moment (start-up does), who used to each miss the cache and send their own.
+        with self._guard.me_lock:
             known = self._guard.cached_me(self._token)
             if known is not None:
-                return known  # the default workspace does not change; not worth a request each time
+                return known
+            data = self._request(method, path, body, params)
+            self._guard.store_me(self._token, data)
+            return data
+
+    def _request(self, method: str, path: str, body: Optional[dict], params: Optional[dict]) -> Any:
         self._guard.check()
         bucket = quota_bucket(path)
         if path != "/me/quota" and self._guard.low(self._reserve, bucket):
@@ -214,7 +223,4 @@ class TogglApi:
             raise RateLimitError(self._guard.rate_limit_wait())
         response.raise_for_status()
         self._guard.rate_limit_cleared()
-        data = response.json()
-        if is_me:
-            self._guard.store_me(self._token, data)
-        return data
+        return response.json()
