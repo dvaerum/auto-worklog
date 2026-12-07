@@ -69,7 +69,8 @@ def _with_retries(what: str, call):
 
 def _entry(raw) -> WorkEntry:
     """A toggl-cli entry as a plain one (the project name and tags are only read by entries_between)."""
-    return WorkEntry(start=raw.start, stop=raw.stop, description=raw.description or "", id=str(raw.id))
+    # toggl-cli leaves `stop` unset (AttributeError, not None) while the timer runs.
+    return WorkEntry(start=raw.start, stop=getattr(raw, "stop", None), description=raw.description or "", id=str(raw.id))
 
 
 class TogglService:

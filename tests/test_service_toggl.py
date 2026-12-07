@@ -111,6 +111,24 @@ def test_the_running_entry_comes_out_as_a_plain_entry(monkeypatch):
     assert entry == WorkEntry(start=pendulum.datetime(2026, 11, 25, 8), stop=None, description="Working", id="7")
 
 
+class _RunningRaw:
+    """toggl-cli leaves `stop` unset (not None) while the timer runs."""
+
+    id = 8
+    start = pendulum.datetime(2026, 11, 25, 8)
+    description = "Working"
+
+    def __getattr__(self, name):
+        if name == "stop":
+            raise AttributeError("Instance of TimeEntry has not set 'stop'")
+        raise AttributeError(name)
+
+
+def test_a_running_entry_without_a_stop_attribute_is_read_as_none(monkeypatch):
+    monkeypatch.setattr(api.TimeEntry.objects, "current", lambda: _RunningRaw())
+    assert TogglService("t").current_entry().stop is None
+
+
 def test_no_running_entry_is_none(monkeypatch):
     monkeypatch.setattr(api.TimeEntry.objects, "current", lambda: None)
     assert TogglService("t").current_entry() is None
